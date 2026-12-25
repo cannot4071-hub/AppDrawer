@@ -1,4 +1,4 @@
-# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc9, versionCode 9
+# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc10, versionCode 10
 
 A home screen that is only an app grid, written in C (NativeActivity + JNI).
 The optional Smart Dock is Java. No Kotlin, no search bar, no A-Z index. Android 8.0+ (arm64-v8a, x86_64).

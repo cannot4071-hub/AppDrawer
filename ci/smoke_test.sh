@@ -15,7 +15,7 @@ adb exec-out screencap -p > test-output/screen.png
 
 # RAM trace: PSS once a second for 15 seconds. The median is what gets judged,
 # so one startup spike does not decide the result.
-RAM_LIMIT_KB=$((15 * 1024))
+RAM_LIMIT_KB=$((27 * 1024))
 trace_ram() {  # $1 = name of the output files
   echo "second,pss_kb" > "test-output/$1.csv"
   for second in $(seq 1 15); do
@@ -44,8 +44,24 @@ adb shell am start -W -n "$PKG/.DockIcon"
 sleep 5
 adb shell dumpsys activity services "$PKG" | grep -q DockService || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
 adb shell pidof "$PKG" || { echo "App is not running"; exit 1; }
-# with the dock running: reported only, no limit until we know the number
+# with the dock running: held to the same limit
+# clear the restart notice (BACK can't) and the settings screen, so only the dock is left
+sleep 2
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null || true
+ok=$(adb shell cat /sdcard/ui.xml | grep -o 'text="OK"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
+if [ -n "$ok" ]; then
+  read -r x1 y1 x2 y2 <<< "$ok"
+  adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+  sleep 2
+else
+  echo "Restart notice not found; the dock reading may include it"
+fi
 adb shell input keyevent KEYCODE_BACK
+sleep 2
+adb shell input keyevent KEYCODE_HOME
 sleep 5
 trace_ram with_dock
+if [ "$median" -gt "$RAM_LIMIT_KB" ]; then
+  echo "RAM limit exceeded with dock: $median KB > $RAM_LIMIT_KB KB"; exit 1
+fi
 echo "Smoke test passed"

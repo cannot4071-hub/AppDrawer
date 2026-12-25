@@ -477,6 +477,20 @@ static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
     }
 }
 
+/* Memory follows the screen, not the number of installed apps: drop the pixels of
+ * apps more than KEEP_ROWS above or below what is visible. */
+#define KEEP_ROWS 2
+static void trim_icons(int first_row, int end_row) {
+    int from = (first_row - KEEP_ROWS) * g_cols, to = (end_row + KEEP_ROWS) * g_cols;
+    for (int i = 0; i < g_napps; i++) {
+        App *a = &g_apps[i];
+        if ((i >= from && i < to) || !a->tried) continue;
+        free(a->icon); free(a->text);
+        a->icon = NULL; a->text = NULL;
+        a->tried = 0;
+    }
+}
+
 static void draw_frame(void) {
     ANativeWindow_Buffer b;
     if (ANativeWindow_lock(g_win, &b, NULL) < 0) return;
@@ -490,7 +504,8 @@ static void draw_frame(void) {
     int first = (sc - g_padtop) / g_rowh;
     if (first < 0) first = 0;
     int m = (int)(8 * g_density);
-    for (int r = first; ; r++) {
+    int r;
+    for (r = first; ; r++) {
         int ty = g_top + g_padtop + r * g_rowh - sc;
         if (ty >= b.height || r * g_cols >= g_napps) break;
         for (int c = 0; c < g_cols; c++) {
@@ -498,6 +513,7 @@ static void draw_frame(void) {
             if (i >= g_napps) break;
             int tx = EDGE + c * g_cw;
             App *a = &g_apps[i];
+            if (!a->tried) render_app(a);
             if (i == g_press)
                 highlight(&b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
             if (a->icon) blit(&b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
@@ -509,6 +525,7 @@ static void draw_frame(void) {
     fill_background(&b, 0, g_top);
     fill_background(&b, b.height - g_bot, b.height);
     ANativeWindow_unlockAndPost(g_win);
+    trim_icons(first, r);
     g_dirty = 0;
 }
 
@@ -708,13 +725,7 @@ static void refresh_apps(void) {
     g_apps = a; g_napps = n; g_sig = sig;
     g_press = -1; g_dirty = 1;
 
-    int done = 0;
-    for (int i = 0; i < g_napps && !g_quit; i++) {
-        if (g_apps[i].tried) continue;
-        render_app(&g_apps[i]);
-        if (++done % 4 == 0) { g_dirty = 1; service(); }  /* stay responsive */
-    }
-    g_dirty = 1;
+    g_dirty = 1;   /* icons are rendered by draw_frame, only for rows near the screen */
 }
 
 static void *render_thread(void *arg) {
