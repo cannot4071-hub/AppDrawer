@@ -23,6 +23,14 @@ struct timespec { long tv_sec; long tv_nsec; };
 int clock_gettime(int, struct timespec *);
 float expf(float); float sqrtf(float);
 
+/* libdl */
+#ifdef __LP64__
+#define RTLD_NOW 2
+#else
+#define RTLD_NOW 0
+#endif
+void *dlopen(const char *, int); void *dlsym(void *, const char *);
+
 /* liblog */
 #define ANDROID_LOG_INFO 4
 #define ANDROID_LOG_ERROR 6
