@@ -1,4 +1,4 @@
-# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc4, versionCode 4
+# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc5, versionCode 5
 
 A home screen that is only an app grid, written in C (NativeActivity + JNI).
 No Java/Kotlin code, no search bar, no A-Z index. Android 8.0+ (arm64-v8a, x86_64).

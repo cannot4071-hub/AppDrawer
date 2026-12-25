@@ -1,6 +1,7 @@
 package app.mrgemstar.appdrawer;
 
 import android.app.*;
+import android.app.usage.*;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.PixelFormat;
@@ -21,7 +22,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.*;
 
-/** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku or root). */
+/** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku, root or Usage access). */
 public class DockService extends Service {
     private WindowManager wm;
     private View handle;
@@ -35,10 +36,13 @@ public class DockService extends Service {
     private String note = "Loading\u2026";
 
     private boolean touching, busy;
+    private TextView ram;
+    private boolean showUsed;
+    private final Map<String, Long> closed = new ConcurrentHashMap<String, Long>();  /* when we closed it */
     private final Runnable poll = new Runnable() {          /* keeps the handle up to date */
         public void run() {
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
-            if (power.isInteractive()) refresh();
+            if (power.isInteractive()) { refresh(); updateRam(); }
             ui.postDelayed(this, 3000);
         }
     };
@@ -171,6 +175,7 @@ public class DockService extends Service {
         wm.removeView(panel);
         panel = null;
         list = null;
+        ram = null;
         if (handle != null) handle.setAlpha(1f);
         updateHandle();
     }
@@ -228,8 +233,7 @@ public class DockService extends Service {
         home.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 closePanel();
-                startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                goHome();
             }
         });
         panel.body.addView(home);
@@ -237,7 +241,21 @@ public class DockService extends Service {
         list.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
-        panel.body.addView(scroll);
+        panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
+        ram = label("", 12);
+        ram.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showUsed = !showUsed;
+                updateRam();
+                Toast.makeText(DockService.this, showUsed ? "Switched to usage"
+                        : "Switched to allocatable", Toast.LENGTH_SHORT).show();
+            }
+        });
+        panel.body.addView(ram);
+        TextView total = label(gb(totalRam()), 12);
+        total.setTextColor(0xff999999);
+        panel.body.addView(total);
+        updateRam();
         fill();
         panel.body.setTranslationX(dp(84));
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
@@ -250,6 +268,134 @@ public class DockService extends Service {
         list.removeAllViews();
         if (running.isEmpty()) list.addView(label(note, 11));
         for (App a : running) addApp(a);
+        addCloseAll();
+    }
+
+    private ActivityManager.MemoryInfo memory() {
+        ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+        ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
+        return m;
+    }
+
+    /** Physical RAM only; zram/swap is in neither figure. */
+    private long totalRam() {
+        return Build.VERSION.SDK_INT >= 34 ? memory().advertisedMem : memory().totalMem;
+    }
+
+    private static String gb(long bytes) {
+        return String.format(Locale.US, "%.2f GB", bytes / 1073741824.0);
+    }
+
+    private void updateRam() {
+        if (ram == null) return;
+        long free = memory().availMem;
+        ram.setText(gb(showUsed ? totalRam() - free : free));
+    }
+
+    private void addCloseAll() {
+        final TextView button = label("\u2715", 24);
+        button.setContentDescription("Hold 5 seconds to close all background apps");
+        final Runnable fire = new Runnable() {
+            public void run() {
+                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                closeAll();
+            }
+        };
+        button.setOnTouchListener(new View.OnTouchListener() {
+            float y0;
+            public boolean onTouch(View v, MotionEvent e) {
+                int a = e.getAction();
+                if (a == MotionEvent.ACTION_DOWN) {
+                    y0 = e.getRawY();
+                    v.animate().alpha(0.2f).setDuration(CLOSE_ALL_MS).start();
+                    ui.postDelayed(fire, CLOSE_ALL_MS);
+                } else if (a != MotionEvent.ACTION_MOVE || Math.abs(e.getRawY() - y0) > dp(10)) {
+                    ui.removeCallbacks(fire);
+                    v.animate().cancel();
+                    v.setAlpha(1f);
+                }
+                return true;
+            }
+        });
+        list.addView(button);
+    }
+
+    private static final int CLOSE_ALL_MS = 5000;
+
+    private void goHome() {
+        startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    /** True if the app was closed. Worker thread. */
+    private boolean stop(String pkg) {
+        try {
+            shell("am force-stop " + pkg);
+        } catch (Exception e) {
+            /* Android 14+ ignores killBackgroundProcesses for other apps */
+            if (Build.VERSION.SDK_INT >= 34) return false;
+            ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).killBackgroundProcesses(pkg);
+        }
+        closed.put(pkg, System.currentTimeMillis());
+        return true;
+    }
+
+    private void closeAll() {
+        final List<App> apps = new ArrayList<App>(running);
+        closePanel();
+        goHome();
+        worker.execute(new Runnable() {
+            public void run() {
+                int failed = 0;
+                for (App a : apps)
+                    if (!a.pkg.equals("moe.shizuku.privileged.api") && !stop(a.pkg)) failed++;
+                final String message = failed == 0 ? "Closed background apps"
+                        : "Android 14+ needs Shizuku or root to close apps";
+                ui.post(new Runnable() {
+                    public void run() {
+                        Toast.makeText(DockService.this, message, Toast.LENGTH_LONG).show();
+                        refresh();
+                    }
+                });
+            }
+        });
+    }
+
+    static boolean usageAllowed(Context c) {
+        AppOpsManager ops = (AppOpsManager) c.getSystemService(APP_OPS_SERVICE);
+        return ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
+                c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+    }
+
+    /** Without a shell: apps used since boot, newest first. They may no longer be in memory. */
+    private Set<String> usedApps() throws Exception {
+        if (!usageAllowed(this)) throw new Exception("no usage access");
+        long now = System.currentTimeMillis();
+        UsageEvents events = ((UsageStatsManager) getSystemService(USAGE_STATS_SERVICE))
+                .queryEvents(now - Math.min(SystemClock.elapsedRealtime(), 86400000L), now);
+        final Map<String, Long> last = new HashMap<String, Long>();
+        UsageEvents.Event e = new UsageEvents.Event();
+        while (events.getNextEvent(e))
+            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                last.put(e.getPackageName(), e.getTimeStamp());
+        List<String> order = new ArrayList<String>(last.keySet());
+        Collections.sort(order, new Comparator<String>() {
+            public int compare(String a, String b) { return last.get(b).compareTo(last.get(a)); }
+        });
+        PackageManager pm = getPackageManager();
+        Set<String> homes = new HashSet<String>();
+        for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME), 0)) homes.add(r.activityInfo.packageName);
+        Set<String> out = new LinkedHashSet<String>();
+        for (String pkg : order) {
+            Long at = closed.get(pkg);
+            if ((at != null && at >= last.get(pkg)) || homes.contains(pkg)
+                    || pkg.equals(getPackageName()) || pkg.equals("com.android.systemui")) continue;
+            try {
+                if ((pm.getApplicationInfo(pkg, 0).flags & ApplicationInfo.FLAG_STOPPED) == 0) out.add(pkg);
+            } catch (PackageManager.NameNotFoundException gone) { /* uninstalled */ }
+        }
+        return out;
     }
 
     static boolean shizukuReady() {
@@ -327,7 +473,10 @@ public class DockService extends Service {
                 String problem = "Nothing running";
                 PackageManager pm = getPackageManager();
                 try {
-                    for (String pkg : backgroundApps()) {
+                    Set<String> found;
+                    try { found = backgroundApps(); }
+                    catch (Exception noShell) { found = usedApps(); }
+                    for (String pkg : found) {
                         App a = cache.get(pkg);
                         if (a == null) {
                             if (pm.getLaunchIntentForPackage(pkg) == null) continue;
@@ -341,7 +490,7 @@ public class DockService extends Service {
                         apps.add(a);
                     }
                 } catch (Exception e) {
-                    problem = "Start Shizuku, then tap Smart Dock";
+                    problem = "Start Shizuku";
                 }
                 final String message = problem;
                 ui.post(new Runnable() {
@@ -405,21 +554,19 @@ public class DockService extends Service {
     private void forceStop(final App app) {
         worker.execute(new Runnable() {
             public void run() {
-                boolean ok = true;
-                try {
-                    shell("am force-stop " + app.pkg);
-                } catch (Exception e) {
-                    ok = false;
-                }
-                final boolean done = ok;
+                final boolean done = stop(app.pkg);
                 ui.post(new Runnable() {
                     public void run() {
                         if (done) {
                             running.remove(app);
                             fill();
+                        } else {   /* Android 14+ without Shizuku/root: finish it in App info */
+                            closePanel();
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + app.pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                         }
                         Toast.makeText(DockService.this, done ? "Closed " + app.name
-                                : "Could not close: check Shizuku or root", Toast.LENGTH_SHORT).show();
+                                : "Tap Force stop to close " + app.name, Toast.LENGTH_SHORT).show();
                     }
                 });
             }

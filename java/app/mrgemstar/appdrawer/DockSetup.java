@@ -26,7 +26,10 @@ public class DockSetup extends Activity {
             new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                 public void run() {
                     if (Shizuku.pingBinder() && !DockService.shizukuReady()) Shizuku.requestPermission(1);
-                    else say("Smart Dock is on. It appears when apps are in the background");
+                    else if (!Shizuku.pingBinder() && !DockService.usageAllowed(DockSetup.this)) {
+                        say("No Shizuku? Allow Usage access for App Drawer");
+                        startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                    } else say("Smart Dock is on. It appears when apps are in the background");
                     finish();
                 }
             }, 700);
