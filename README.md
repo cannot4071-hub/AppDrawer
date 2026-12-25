@@ -1,7 +1,7 @@
-# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc8, versionCode 8
+# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc9, versionCode 9
 
 A home screen that is only an app grid, written in C (NativeActivity + JNI).
-No Java/Kotlin code, no search bar, no A-Z index. Android 8.0+ (arm64-v8a, x86_64).
+The optional Smart Dock is Java. No Kotlin, no search bar, no A-Z index. Android 8.0+ (arm64-v8a, x86_64).
 
 ## Use
 - Tap: open app. Long press: App info. Back: jump to top. Scroll/fling as usual.
@@ -21,7 +21,8 @@ Widgets, shortcuts, wallpaper, notification dots, folders, work-profile apps.
 drop androidx annotations and Sui, plus its generated AIDL classes.
 
 ## Source
-- `src/appdrawer.c`        the whole app
+- `src/appdrawer.c`        the launcher
+- `java/`                   Smart Dock
 - `AndroidManifest.xml`, `res/`
 - `build_ndk.sh`           NDK/SDK build, used by GitHub Actions
 - `.github/workflows/`     build + emulator test on every commit; tags `v*` make a release

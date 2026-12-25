@@ -51,7 +51,7 @@ public class DockSettings extends Activity {
         String pkg = pinned(this), name = "Tap + to choose an app";
         if (pkg != null) try {
             ImageView icon = new ImageView(this);
-            icon.setImageDrawable(Icons.raw(this, pkg));
+            icon.setImageDrawable(Icons.raw(this, pkg, 96));
             name = getPackageManager().getApplicationLabel(
                     getPackageManager().getApplicationInfo(pkg, 0)).toString();
             tile = icon;

@@ -5,28 +5,36 @@ import android.content.pm.*;
 import android.graphics.*;
 import android.graphics.drawable.*;
 
-/** The app's own icon artwork, without the system's squircle mask. */
+/** The app's own icon artwork, without the squircle mask, no bigger than it is shown. */
 final class Icons {
-    static Drawable raw(Context c, String pkg) throws PackageManager.NameNotFoundException {
+    static Drawable raw(Context c, String pkg, int dp) throws PackageManager.NameNotFoundException {
         PackageManager pm = c.getPackageManager();
         ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
         Drawable d = null;
         try {
-            if (info.icon != 0) d = pm.getResourcesForApplication(info)
-                    .getDrawable(info.icon, null);
+            if (info.icon != 0) d = pm.getResourcesForApplication(info).getDrawable(info.icon, null);
         } catch (RuntimeException missing) { /* fall back below */ }
-        if (d == null) return pm.getApplicationIcon(info);
-        if (!(d instanceof AdaptiveIconDrawable)) return d;
+        if (d == null) d = pm.getApplicationIcon(info);
 
-        /* adaptive icons: draw both layers into a square; the middle 2/3 is the visible part */
-        AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
-        int size = 192, extra = size / 4;
+        /* copy into a small bitmap so the app's full-size artwork can be collected */
+        int size = Math.round(dp * c.getResources().getDisplayMetrics().density);
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        for (Drawable layer : new Drawable[] {a.getBackground(), a.getForeground()}) {
-            if (layer == null) continue;
-            layer.setBounds(-extra, -extra, size + extra, size + extra);
-            layer.draw(canvas);
+        if (d instanceof AdaptiveIconDrawable) {
+            /* both layers into a square; the middle 2/3 is the visible part */
+            AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
+            int extra = size / 4;
+            for (Drawable layer : new Drawable[] {a.getBackground(), a.getForeground()}) {
+                if (layer == null) continue;
+                layer.setBounds(-extra, -extra, size + extra, size + extra);
+                layer.draw(canvas);
+            }
+        } else {
+            int w = d.getIntrinsicWidth(), h = d.getIntrinsicHeight(), side = Math.max(w, h);
+            int dw = side > 0 && w > 0 ? size * w / side : size;    /* keep the shape */
+            int dh = side > 0 && h > 0 ? size * h / side : size;
+            d.setBounds((size - dw) / 2, (size - dh) / 2, (size + dw) / 2, (size + dh) / 2);
+            d.draw(canvas);
         }
         return new BitmapDrawable(c.getResources(), bitmap);
     }

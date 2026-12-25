@@ -13,19 +13,27 @@ adb shell input keyevent KEYCODE_BACK
 sleep 2
 adb exec-out screencap -p > test-output/screen.png
 
-# RAM trace: the app's memory once a second for 15 seconds, with the launcher on screen
-echo "second,pss_kb" > test-output/ram.csv
-for second in $(seq 1 15); do
-  info=$(adb shell dumpsys meminfo "$PKG")
-  pss=$(echo "$info" | awk '$1 == "TOTAL" && !kb { kb = ($2 == "PSS:") ? $3 : $2 } END { print kb }')
-  [ -n "$pss" ] || { echo "No memory reading: is the app still running?"; echo "$info"; exit 1; }
-  echo "$second,$pss" >> test-output/ram.csv
-  sleep 1
-done
-echo "$info" > test-output/meminfo.txt
-awk -F, 'NR > 1 { s += $2; n++; if (!min || $2 < min) min = $2; if ($2 > max) max = $2 }
-  END { printf "RAM (PSS) over %d samples: min %.1f MB, avg %.1f MB, max %.1f MB\n", n, min/1024, s/n/1024, max/1024 }' \
-  test-output/ram.csv | tee test-output/ram.txt
+# RAM trace: PSS once a second for 15 seconds. The median is what gets judged,
+# so one startup spike does not decide the result.
+RAM_LIMIT_KB=$((15 * 1024))
+trace_ram() {  # $1 = name of the output files
+  echo "second,pss_kb" > "test-output/$1.csv"
+  for second in $(seq 1 15); do
+    info=$(adb shell dumpsys meminfo "$PKG")
+    pss=$(echo "$info" | awk '$1 == "TOTAL" && !kb { kb = ($2 == "PSS:") ? $3 : $2 } END { print kb }')
+    [ -n "$pss" ] || { echo "No memory reading: is the app still running?"; echo "$info"; exit 1; }
+    echo "$second,$pss" >> "test-output/$1.csv"
+    sleep 1
+  done
+  echo "$info" > "test-output/$1-meminfo.txt"
+  median=$(tail -n +2 "test-output/$1.csv" | cut -d, -f2 | sort -n | sed -n 8p)
+  peak=$(tail -n +2 "test-output/$1.csv" | cut -d, -f2 | sort -n | tail -n 1)
+  echo "$1: median $median KB, peak $peak KB" | tee -a test-output/ram.txt
+}
+trace_ram launcher
+if [ "$median" -gt "$RAM_LIMIT_KB" ]; then
+  echo "RAM limit exceeded: $median KB > $RAM_LIMIT_KB KB"; exit 1
+fi
 adb logcat -d > test-output/logcat.txt
 adb logcat -d -b crash > test-output/crash.txt
 if grep -q "$PKG" test-output/crash.txt; then
@@ -36,4 +44,8 @@ adb shell am start -W -n "$PKG/.DockIcon"
 sleep 5
 adb shell dumpsys activity services "$PKG" | grep -q DockService || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
 adb shell pidof "$PKG" || { echo "App is not running"; exit 1; }
+# with the dock running: reported only, no limit until we know the number
+adb shell input keyevent KEYCODE_BACK
+sleep 5
+trace_ram with_dock
 echo "Smoke test passed"

@@ -98,6 +98,15 @@ public class DockService extends Service {
         notice.show();
     }
 
+    /** Under memory pressure, drop the icons; the next opening reloads them. */
+    @Override public void onTrimMemory(int level) {
+        if (panel != null || worker.isShutdown()) return;
+        running = new ArrayList<App>();
+        worker.execute(new Runnable() {
+            public void run() { cache.clear(); }
+        });
+    }
+
     @Override public void onDestroy() {
         on = false;
         ui.removeCallbacks(poll);
@@ -300,7 +309,7 @@ public class DockService extends Service {
         final Intent open = getPackageManager().getLaunchIntentForPackage(pkg);
         if (open == null) return;
         ImageView icon = new ImageView(this);
-        try { icon.setImageDrawable(Icons.raw(this, pkg)); }
+        try { icon.setImageDrawable(Icons.raw(this, pkg, 48)); }
         catch (PackageManager.NameNotFoundException gone) { return; }
         icon.setPadding(0, dp(6), 0, dp(2));
         icon.setOnClickListener(new View.OnClickListener() {
@@ -502,11 +511,12 @@ public class DockService extends Service {
                             a = new App();
                             a.pkg = pkg;
                             a.name = pm.getApplicationLabel(info).toString();
-                            a.icon = Icons.raw(DockService.this, pkg);
+                            a.icon = Icons.raw(DockService.this, pkg, 48);
                             cache.put(pkg, a);
                         }
                         apps.add(a);
                     }
+                    cache.keySet().retainAll(found);   /* forget apps that are gone */
                 } catch (Exception e) {
                     problem = "Start Shizuku";
                 }
