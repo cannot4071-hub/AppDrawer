@@ -19,8 +19,10 @@ Widgets, shortcuts, wallpaper, notification dots, folders, work-profile apps.
 ## Source
 - `src/appdrawer.c`        the whole app
 - `AndroidManifest.xml`, `res/`
-- `build_ndk.sh`           normal NDK/SDK build (untested)
-- `tools/sandbox/`         the build actually used for the APK (zig + stub libraries)
-- `signing.keystore`       self-signed key for this APK (password/alias: appdrawer).
-                           Keep it to install updates over this build. It is not secret
-                           if you share this zip, so make your own before publishing.
+- `build_ndk.sh`           NDK/SDK build, used by GitHub Actions
+- `.github/workflows/`     build + emulator test on every commit; tags `v*` make a release
+- `ci/smoke_test.sh`       the emulator test
+- `tools/sandbox/`         zig build used for the first APK
+
+Signing uses the repository secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS
+and KEY_PASSWORD. Never commit the keystore.

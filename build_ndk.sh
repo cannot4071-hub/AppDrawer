@@ -24,6 +24,23 @@ done
 "$BT/aapt" package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$JAR" -F "$OUT/unaligned.apk"
 (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib)
 "$BT/zipalign" -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
-"$BT/apksigner" sign --ks "$ROOT/signing.keystore" --ks-pass pass:appdrawer --key-pass pass:appdrawer \
-  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc1.apk" "$OUT/aligned.apk"
-echo "Built $OUT/appdrawer-1.0.0.0-rc1.apk"
+# Signing: use the key from the environment, else a throwaway one (test builds only).
+if [ -n "${KEYSTORE_FILE:-}" ]; then
+  : "${KEYSTORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+  SUFFIX=""
+else
+  KEYSTORE_FILE="$OUT/test.keystore" KEY_ALIAS=test
+  KEYSTORE_PASSWORD=testtest KEY_PASSWORD=testtest
+  export KEYSTORE_PASSWORD KEY_PASSWORD
+  keytool -genkeypair -keystore "$KEYSTORE_FILE" -storepass:env KEYSTORE_PASSWORD \
+    -keypass:env KEY_PASSWORD -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname "CN=test"
+  SUFFIX="-TEST-SIGNED"
+fi
+
+VERSION="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/AndroidManifest.xml")"
+APK="$OUT/appdrawer-$VERSION$SUFFIX.apk"
+"$BT/apksigner" sign --ks "$KEYSTORE_FILE" --ks-pass env:KEYSTORE_PASSWORD \
+  --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASSWORD --out "$APK" "$OUT/aligned.apk"
+"$BT/apksigner" verify --print-certs "$APK"
+rm -f "$APK.idsig" "$OUT/unaligned.apk" "$OUT/aligned.apk"
+echo "Built $APK"
