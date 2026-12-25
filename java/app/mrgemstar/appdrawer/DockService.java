@@ -242,8 +242,8 @@ public class DockService extends Service {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
-        TextView optimize = label("Optimize", 13);
-        optimize.setTextColor(0xff7fd6ff);
+        TextView optimize = label("\u2715", 24);
+        optimize.setContentDescription("Close background apps and free RAM");
         optimize.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { closeAll(); }
         });
@@ -274,7 +274,6 @@ public class DockService extends Service {
         list.removeAllViews();
         if (running.isEmpty()) list.addView(label(note, 11));
         for (App a : running) addApp(a);
-        addCloseAll();
     }
 
     private ActivityManager.MemoryInfo memory() {
@@ -297,36 +296,6 @@ public class DockService extends Service {
         long free = memory().availMem;
         ram.setText(gb(showUsed ? totalRam() - free : free));
     }
-
-    private void addCloseAll() {
-        final TextView button = label("\u2715", 24);
-        button.setContentDescription("Hold 5 seconds to close all background apps");
-        final Runnable fire = new Runnable() {
-            public void run() {
-                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                closeAll();
-            }
-        };
-        button.setOnTouchListener(new View.OnTouchListener() {
-            float y0;
-            public boolean onTouch(View v, MotionEvent e) {
-                int a = e.getAction();
-                if (a == MotionEvent.ACTION_DOWN) {
-                    y0 = e.getRawY();
-                    v.animate().alpha(0.2f).setDuration(CLOSE_ALL_MS).start();
-                    ui.postDelayed(fire, CLOSE_ALL_MS);
-                } else if (a != MotionEvent.ACTION_MOVE || Math.abs(e.getRawY() - y0) > dp(10)) {
-                    ui.removeCallbacks(fire);
-                    v.animate().cancel();
-                    v.setAlpha(1f);
-                }
-                return true;
-            }
-        });
-        list.addView(button);
-    }
-
-    private static final int CLOSE_ALL_MS = 5000;
 
     /** Our activity on top gives the process FOREGROUND; the dock service alone ranks lower. */
     private static boolean onOwnLauncher() {
@@ -372,13 +341,26 @@ public class DockService extends Service {
     private void closeAll() {
         final List<App> apps = new ArrayList<App>(running);
         final long before = memory().availMem;
-        closePanel();
-        goHome();
+        closePanel();           /* the app on screen stays there */
         worker.execute(new Runnable() {
             public void run() {
                 int failed = 0;
-                for (App a : apps)
-                    if (!a.pkg.equals("moe.shizuku.privileged.api") && !stop(a.pkg)) failed++;
+                Set<String> onScreen = new HashSet<String>();
+                boolean hasShell = true;
+                try {
+                    Pattern p = Pattern.compile("ResumedActivity.*? u\\d+ ([A-Za-z0-9_.]+)/");
+                    for (String line : shell("dumpsys activity activities")) {
+                        Matcher m = p.matcher(line);
+                        if (m.find()) onScreen.add(m.group(1));
+                    }
+                } catch (Exception e) {
+                    hasShell = false;
+                }
+                /* never force-stop blind: if the screen's app is unknown, only kill cached */
+                if (!hasShell || !onScreen.isEmpty())
+                    for (App a : apps)
+                        if (!onScreen.contains(a.pkg) && !a.pkg.equals("moe.shizuku.privileged.api")
+                                && !stop(a.pkg)) failed++;
                 boolean cleared = killCached();
                 SystemClock.sleep(1500);   /* let the kernel reclaim before measuring */
                 long freed = Math.max(0, memory().availMem - before);
