@@ -236,12 +236,18 @@ public class DockService extends Service {
                 goHome();
             }
         });
-        panel.body.addView(home);
+        if (!onOwnLauncher()) panel.body.addView(home);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
+        TextView optimize = label("Optimize", 13);
+        optimize.setTextColor(0xff7fd6ff);
+        optimize.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { closeAll(); }
+        });
+        panel.body.addView(optimize);
         ram = label("", 12);
         ram.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -322,6 +328,29 @@ public class DockService extends Service {
 
     private static final int CLOSE_ALL_MS = 5000;
 
+    /** Our activity on top gives the process FOREGROUND; the dock service alone ranks lower. */
+    private static boolean onOwnLauncher() {
+        ActivityManager.RunningAppProcessInfo me = new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(me);
+        return me.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+    }
+
+    /** Also drops cached processes that are not in Recents. Worker thread. */
+    private boolean killCached() {
+        try {
+            shell("am kill-all");
+            return true;
+        } catch (Exception e) {
+            if (Build.VERSION.SDK_INT >= 34) return false;
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            for (ApplicationInfo a : getPackageManager().getInstalledApplications(0))
+                if (!a.packageName.equals(getPackageName())
+                        && !a.packageName.equals("moe.shizuku.privileged.api"))
+                    am.killBackgroundProcesses(a.packageName);
+            return true;
+        }
+    }
+
     private void goHome() {
         startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -342,6 +371,7 @@ public class DockService extends Service {
 
     private void closeAll() {
         final List<App> apps = new ArrayList<App>(running);
+        final long before = memory().availMem;
         closePanel();
         goHome();
         worker.execute(new Runnable() {
@@ -349,8 +379,11 @@ public class DockService extends Service {
                 int failed = 0;
                 for (App a : apps)
                     if (!a.pkg.equals("moe.shizuku.privileged.api") && !stop(a.pkg)) failed++;
-                final String message = failed == 0 ? "Closed background apps"
-                        : "Android 14+ needs Shizuku or root to close apps";
+                boolean cleared = killCached();
+                SystemClock.sleep(1500);   /* let the kernel reclaim before measuring */
+                long freed = Math.max(0, memory().availMem - before);
+                final String message = failed == 0 && cleared ? "Freed " + gb(freed)
+                        : "Android 14+ needs Shizuku or root to free RAM";
                 ui.post(new Runnable() {
                     public void run() {
                         Toast.makeText(DockService.this, message, Toast.LENGTH_LONG).show();
