@@ -27,7 +27,7 @@ public class DockService extends Service {
     private static final int PANEL_DP = 84;
     private static final float OPEN_AT = 0.4f;      /* share of the panel to drag out */
     private WindowManager wm;
-    private View handle;
+    private View handle, bar;
     private Panel panel;
     private LinearLayout list;
     private WindowManager.LayoutParams handleAt;
@@ -81,6 +81,7 @@ public class DockService extends Service {
             addHandle();
             on = true;
         }
+        styleHandle();                  /* again each start: the setting may have changed */
         showBootNotice();
         return START_STICKY;
     }
@@ -93,7 +94,8 @@ public class DockService extends Service {
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         if (prefs.getInt("noticed", -1) == boot) return;
-        notice = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        notice = new AlertDialog.Builder(this, DockSettings.classic(this) ? DockSettings.dialogTheme()
+                        : android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setMessage("The device has restarted, if the Shizuku/Shizako service is not "
                         + "turned on, you can't use the app drawer to close apps.")
                 .setCancelable(false)
@@ -156,8 +158,7 @@ public class DockService extends Service {
                     setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, r - l, b - t)));
             }
         };
-        View bar = new View(this);
-        bar.setBackground(box(0x99ffffff, dp(3)));
+        bar = new View(this);
         touch.addView(bar, new FrameLayout.LayoutParams(dp(5), dp(80), Gravity.RIGHT));
         touch.setOnTouchListener(new View.OnTouchListener() {
             float x0, y0;
@@ -197,6 +198,31 @@ public class DockService extends Service {
         handleAt = params(dp(28), dp(80), 0);
         handle.setVisibility(View.VISIBLE);
         wm.addView(handle, handleAt);
+    }
+
+    private static GradientDrawable shade(int top, int bottom, int edge, float radius) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {top, bottom});
+        g.setCornerRadius(radius);
+        g.setStroke(1, edge);
+        return g;
+    }
+
+    /** Classic: the yellow-orange of the old sliders. Otherwise the translucent white bar. */
+    private void styleHandle() {
+        if (bar == null) return;
+        bar.setBackground(DockSettings.classic(this)
+                ? shade(0xffffe35a, 0xffff9a00, 0xff8a5a00, dp(2))
+                : box(0x99ffffff, dp(3)));
+    }
+
+    /** Home and close: real buttons from the old theme, or plain symbols. */
+    private TextView action(String symbol, int size) {
+        if (!DockSettings.classic(this)) return label(symbol, size);
+        Button b = new Button(new ContextThemeWrapper(this, android.R.style.Theme_Black));
+        b.setText(symbol);
+        b.setTextSize(size - 4);
+        return b;
     }
 
     private void slide(float x) {
@@ -273,7 +299,9 @@ public class DockService extends Service {
     private void showPanel() {
         if (panel != null) removePanel();
         panel = new Panel();
-        TextView home = label("\u2302", 28);          /* leave the app, go to the launcher */
+        if (DockSettings.classic(this))
+            panel.body.setBackground(shade(0xf2484848, 0xf2101010, 0xff8c8c8c, dp(6)));
+        TextView home = action("\u2302", 28);          /* leave the app, go to the launcher */
         home.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 closePanel();
@@ -287,7 +315,7 @@ public class DockService extends Service {
         scroll.addView(list);
         panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
         addPinned();
-        TextView optimize = label("\u2715", 24);
+        TextView optimize = action("\u2715", 24);
         optimize.setContentDescription("Close background apps and free RAM");
         optimize.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { closeAll(); }

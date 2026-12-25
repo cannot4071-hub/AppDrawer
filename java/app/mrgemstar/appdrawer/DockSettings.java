@@ -70,7 +70,47 @@ public class DockSettings extends Activity {
         page.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
         page.addView(text(name, 14));
         setup();
+        onOff("Classic dock style", classic(this), new Switched() {
+            public void to(boolean on) {
+                getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("classic", on).apply();
+                if (DockSetup.allowed(DockSettings.this))      /* restyles the handle now */
+                    startService(new Intent(DockSettings.this, DockService.class));
+            }
+        });
         edgeSettings();
+    }
+
+    static boolean classic(Context c) {
+        return c.getSharedPreferences("dock", MODE_PRIVATE).getBoolean("classic", true);
+    }
+
+    private interface Switched {
+        void to(boolean on);
+    }
+
+    /** On/off as a two-position slider, coloured like the size slider. */
+    private SeekBar onOff(String title, boolean on, final Switched action) {
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER);
+        line.setPadding(0, dp(16), 0, 0);
+        line.addView(text(title, 16));
+        SeekBar toggle = new SeekBar(this);
+        toggle.setMax(1);                                /* 0 is off, 1 is on */
+        toggle.setProgress(on ? 1 : 0);
+        toggle.setPadding(dp(16), dp(12), dp(16), dp(12));
+        final TextView state = text(on ? "ON" : "OFF", 16);
+        toggle.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                state.setText(progress == 1 ? "ON" : "OFF");
+                action.to(progress == 1);
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        line.addView(toggle, new LinearLayout.LayoutParams(dp(96), -2));
+        line.addView(state, new LinearLayout.LayoutParams(dp(56), -2));
+        page.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        return toggle;
     }
 
     /** The slider and keypad live in EdgeControls, which is only created while this is on. */
@@ -78,30 +118,14 @@ public class DockSettings extends Activity {
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
-        /* on/off is a two-position slider, so it looks and is coloured like the size slider */
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER);
-        line.setPadding(0, dp(16), 0, 0);
-        line.addView(text("Edge scroll space", 16));
-        SeekBar toggle = new SeekBar(this);
-        toggle.setMax(1);                                /* 0 is off, 1 is on */
-        toggle.setProgress(prefs.getBoolean("edge_on", true) ? 1 : 0);
-        toggle.setPadding(dp(16), dp(12), dp(16), dp(12));
-        final TextView state = text(toggle.getProgress() == 1 ? "ON" : "OFF", 16);
-        toggle.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
-                boolean on = progress == 1;
-                prefs.edit().putBoolean("edge_on", on).apply();
-                state.setText(on ? "ON" : "OFF");
-                holder.removeAllViews();
-                if (on) holder.addView(new EdgeControls(DockSettings.this));
-            }
-            public void onStartTrackingTouch(SeekBar s) { }
-            public void onStopTrackingTouch(SeekBar s) { }
-        });
-        line.addView(toggle, new LinearLayout.LayoutParams(dp(96), -2));
-        line.addView(state, new LinearLayout.LayoutParams(dp(64), -2));
-        page.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        final SeekBar toggle = onOff("Edge scroll space", prefs.getBoolean("edge_on", true),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("edge_on", on).apply();
+                        holder.removeAllViews();
+                        if (on) holder.addView(new EdgeControls(DockSettings.this));
+                    }
+                });
         page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
         if (toggle.getProgress() == 1) holder.addView(new EdgeControls(this));
     }
