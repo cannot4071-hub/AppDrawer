@@ -76,11 +76,14 @@ public class DockSettings extends Activity {
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
-        Switch toggle = new Switch(this);
-        toggle.setText("Edge scroll space");
-        toggle.setTextColor(-1);
-        toggle.setTextSize(16);
-        toggle.setPadding(dp(24), dp(24), dp(24), dp(8));
+        /* a plain label, and next to it the button: same classic theme as the slider */
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER);
+        line.setPadding(0, dp(16), 0, 0);
+        line.addView(text("Edge scroll space", 16));
+        ToggleButton toggle = new ToggleButton(this);
+        toggle.setTextOn("ON");
+        toggle.setTextOff("OFF");
         toggle.setChecked(prefs.getBoolean("edge_on", true));
         toggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton v, boolean on) {
@@ -89,7 +92,8 @@ public class DockSettings extends Activity {
                 if (on) holder.addView(new EdgeControls(DockSettings.this));
             }
         });
-        page.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        line.addView(toggle, new LinearLayout.LayoutParams(dp(80), -2));
+        page.addView(line, new LinearLayout.LayoutParams(-1, -2));
         page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
         if (toggle.isChecked()) holder.addView(new EdgeControls(this));
     }
