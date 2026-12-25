@@ -24,6 +24,7 @@ import java.util.regex.*;
 
 /** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku, root or Usage access). */
 public class DockService extends Service {
+    static boolean on;
     private WindowManager wm;
     private View handle;
     private Panel panel;
@@ -72,12 +73,14 @@ public class DockService extends Service {
         if (wm == null) {
             wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             addHandle();
+            on = true;
             poll.run();
         }
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
+        on = false;
         ui.removeCallbacks(poll);
         removePanel();
         worker.shutdown();
@@ -242,6 +245,7 @@ public class DockService extends Service {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
+        addPinned();
         TextView optimize = label("\u2715", 24);
         optimize.setContentDescription("Close background apps and free RAM");
         optimize.setOnClickListener(new View.OnClickListener() {
@@ -267,6 +271,25 @@ public class DockService extends Service {
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
         int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.75f);
         wm.addView(panel, params(dp(84), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
+    }
+
+    /** The chosen shortcut: icon only, outside the scrolling list. */
+    private void addPinned() {
+        final String pkg = DockSettings.pinned(this);
+        if (pkg == null) return;
+        final Intent open = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (open == null) return;
+        ImageView icon = new ImageView(this);
+        try { icon.setImageDrawable(Icons.raw(this, pkg)); }
+        catch (PackageManager.NameNotFoundException gone) { return; }
+        icon.setPadding(0, dp(6), 0, dp(2));
+        icon.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                closePanel();
+                startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            }
+        });
+        panel.body.addView(icon, new LinearLayout.LayoutParams(-1, dp(56)));
     }
 
     private void fill() {
@@ -499,7 +522,7 @@ public class DockService extends Service {
                             a = new App();
                             a.pkg = pkg;
                             a.name = pm.getApplicationLabel(info).toString();
-                            a.icon = pm.getApplicationIcon(info);
+                            a.icon = Icons.raw(DockService.this, pkg);
                             cache.put(pkg, a);
                         }
                         apps.add(a);

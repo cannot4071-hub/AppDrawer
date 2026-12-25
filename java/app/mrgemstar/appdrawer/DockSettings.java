@@ -1,0 +1,80 @@
+package app.mrgemstar.appdrawer;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.*;
+import android.os.Bundle;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+
+/** Picks the one app pinned to the Smart Dock. */
+public class DockSettings extends Activity {
+    static String pinned(Context c) {
+        return c.getSharedPreferences("dock", MODE_PRIVATE).getString("pin", null);
+    }
+
+    private LinearLayout page;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        setContentView(page);
+        show();
+    }
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private TextView text(String s, int size) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(-1);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), dp(8), dp(12), dp(8));
+        return t;
+    }
+
+    private void show() {
+        page.removeAllViews();
+        page.addView(text("Smart Dock shortcut", 18));
+        View tile = null;
+        String pkg = pinned(this), name = "Tap + to choose an app";
+        if (pkg != null) try {
+            ImageView icon = new ImageView(this);
+            icon.setImageDrawable(Icons.raw(this, pkg));
+            name = getPackageManager().getApplicationLabel(
+                    getPackageManager().getApplicationInfo(pkg, 0)).toString();
+            tile = icon;
+        } catch (PackageManager.NameNotFoundException gone) { /* uninstalled: show + */ }
+        if (tile == null) tile = text("+", 48);
+        tile.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { choose(); }
+        });
+        page.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
+        page.addView(text(name, 14));
+    }
+
+    private void choose() {
+        final PackageManager pm = getPackageManager();
+        final List<ResolveInfo> apps = pm.queryIntentActivities(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+        Collections.sort(apps, new ResolveInfo.DisplayNameComparator(pm));
+        for (int i = apps.size() - 1; i >= 0; i--)
+            if (apps.get(i).activityInfo.packageName.equals(getPackageName())) apps.remove(i);
+        CharSequence[] names = new CharSequence[apps.size() + 1];
+        names[0] = "None";
+        for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).loadLabel(pm);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Choose an app")
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        getSharedPreferences("dock", MODE_PRIVATE).edit().putString("pin",
+                                which == 0 ? null : apps.get(which - 1).activityInfo.packageName).apply();
+                        show();
+                    }
+                }).show();
+    }
+}
