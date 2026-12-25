@@ -33,6 +33,9 @@ jobs:
           fi
           bash build_ndk.sh
 
+      - name: Check supported versions, CPUs and signature
+        run: bash ci/check_apk.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: appdrawer-apk
@@ -42,6 +45,14 @@ jobs:
   test:
     needs: build
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api-level: 21, arch: x86 }      # Android 5.0, 32-bit
+          - { api-level: 22, arch: x86 }      # Android 5.1, 32-bit
+          - { api-level: 26, arch: x86_64 }   # Android 8.0
+          - { api-level: 34, arch: x86_64 }   # Android 14
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -57,14 +68,14 @@ jobs:
 
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
-          arch: x86_64
+          api-level: ${{ matrix.api-level }}
+          arch: ${{ matrix.arch }}
           script: bash ci/smoke_test.sh
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: test-results
+          name: test-results-api${{ matrix.api-level }}
           path: test-output/
           if-no-files-found: ignore
 
