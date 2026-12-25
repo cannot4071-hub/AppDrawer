@@ -11,20 +11,21 @@ JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 CCDIR="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -1)"
 OUT="$ROOT/build"; rm -rf "$OUT"; mkdir -p "$OUT/apk"
 
-for pair in arm64-v8a:aarch64 x86_64:x86_64; do
-  abi="${pair%:*}"; arch="${pair#*:}"
+for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7a-linux-androideabi \
+            x86_64:x86_64-linux-android x86:i686-linux-android; do
+  abi="${pair%:*}"; triple="${pair#*:}"
   mkdir -p "$OUT/apk/lib/$abi"
-  "$CCDIR/${arch}-linux-android26-clang" -shared -fPIC -O2 -s -fvisibility=hidden \
+  "$CCDIR/${triple}21-clang" -shared -fPIC -O2 -s -fvisibility=hidden \
     -Wall -Wextra -Wno-unused-parameter \
     -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
     -o "$OUT/apk/lib/$abi/libappdrawer.so" "$ROOT/src/appdrawer.c" \
-    -landroid -llog -ljnigraphics -lm
+    -landroid -llog -ljnigraphics -lm -ldl
 done
 
 # the Smart Dock (Java)
 mkdir -p "$OUT/classes"
 javac -nowarn --release 8 -cp "$JAR" -d "$OUT/classes" $(find "$ROOT/java" "$ROOT/thirdparty" -name "*.java")
-"$BT/d8" --min-api 26 --lib "$JAR" --output "$OUT/apk" $(find "$OUT/classes" -name "*.class")
+"$BT/d8" --min-api 21 --lib "$JAR" --output "$OUT/apk" $(find "$OUT/classes" -name "*.class")
 
 "$BT/aapt" package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$JAR" -F "$OUT/unaligned.apk"
 (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib classes.dex)
