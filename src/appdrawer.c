@@ -7,6 +7,7 @@
  *   back        jump to the top
  *
  * The strips along the left and right edges never open anything: they are for scrolling.
+ * Their width is set in Drawer Settings; switched off, the layout is the plain old one.
  * Runs on Android 5.0+; anything newer is checked against sdk() before use.
  */
 #include <jni.h>
@@ -27,7 +28,8 @@
 #include <math.h>
 #include <dlfcn.h>
 
-#define EDGE_DP 32            /* scroll-only strip on the left and right */
+#define EDGE_DP 32            /* default width of each scroll strip */
+#define EDGE_OFF_PX 20        /* the dead strip used when the setting is off */
 #define KEEP_ROWS 4           /* rows rendered ahead of, and kept behind, the screen */
 #define SELF_PKG "app.mrgemstar.appdrawer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
@@ -48,7 +50,9 @@ static ANativeWindow *g_win;
 static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
-static int g_edge;                             /* EDGE_DP in pixels */
+static int g_edge;                             /* width of each side strip, pixels */
+static int g_edge_on = 1, g_edge_px = -1;      /* from Drawer Settings; -1: EDGE_DP */
+static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
 static App *g_apps;
 static int g_napps;
@@ -189,7 +193,7 @@ static void init_jni(void) {
     if (g_textscale < 0.5f) g_textscale = g_density;
     if (g_textscale > g_density * 1.3f) g_textscale = g_density * 1.3f;
     g_icon = (int)(56 * g_density + 0.5f);
-    g_tw = (int)(82 * g_density);
+    g_tw = (int)(92 * g_density);
     g_th = (int)(22 * g_density);
 
     j.Intent = gcls("android/content/Intent");
@@ -387,7 +391,8 @@ static void render_app(JNIEnv *E, jobject ri, uint32_t **icon, uint8_t **text) {
     jobject lab = OBJ(ri, j.loadLabel, j.pm);
     if (!jex() && lab) {
         jobject cut = (*E)->CallStaticObjectMethod(E, j.TextUtils, j.ellipsize, lab, j.paint,
-                                                   (double)(g_tw - 4 * g_density), j.truncEnd);
+                                                   (double)(atomic_load(&a_labelw) - 4 * g_density),
+                                                   j.truncEnd);
         if (!jex() && cut) {
             jstring s = OBJ(cut, j.toString);
             VOID(j.textBmp, j.erase, (jint)0);
@@ -516,19 +521,52 @@ static void clamp_scroll(void) {
     if (g_scroll < 0) { g_scroll = 0; g_vel = 0; }
 }
 
+/* Labels are cut to the cell width, so a new width means drawing them again. */
+static void set_label_width(int width) {
+    if (width == atomic_load(&a_labelw)) return;
+    apps_lock();
+    atomic_store(&a_labelw, width);
+    for (int i = 0; i < g_napps; i++) {
+        free(g_apps[i].icon); free(g_apps[i].text);
+        g_apps[i].icon = NULL; g_apps[i].text = NULL;
+        g_apps[i].tried = 0;
+    }
+    g_gen++;
+    apps_unlock();
+    g_dirty = 1;
+}
+
 static void relayout(int w, int h) {
     if (w <= 0 || h <= 0) return;
     if (w != g_W || h != g_H) g_dirty = 1;
     g_W = w; g_H = h;
-    g_edge = (int)(EDGE_DP * g_density);
-    if (g_edge > w / 10) g_edge = w / 10;
-    g_cols = (int)((w - 2 * g_edge) / (84 * g_density));
-    if (g_cols < 3) g_cols = 3;
+    if (g_edge_on) {
+        g_edge = g_edge_px > 0 ? g_edge_px : (int)(EDGE_DP * g_density);
+        int most = (w - g_icon) / 2;               /* always leave one column of icons */
+        if (g_edge > most) g_edge = most > 0 ? most : 0;
+        int usable = w - 2 * g_edge;
+        g_cols = (int)(usable / (84 * g_density));
+        if (g_cols < 3) {                          /* wide strips: fewer columns */
+            g_cols = (int)(usable / (60 * g_density));
+            if (g_cols > 3) g_cols = 3;
+            if (g_cols < 1) g_cols = 1;
+        }
+    } else {
+        g_edge = EDGE_OFF_PX;
+        g_cols = (int)((w - 2 * g_edge) / (96 * g_density));
+        if (g_cols < 3) g_cols = 3;
+    }
     if (g_cols > 8) g_cols = 8;
     g_cw = (w - 2 * g_edge) / g_cols;
     g_rowh = (int)(104 * g_density);
     g_padtop = (int)(12 * g_density);
     g_padbot = (int)(24 * g_density);
+    int label = g_tw;
+    if (g_edge_on) {
+        label = (int)(82 * g_density);
+        if (label > g_cw) label = g_cw;
+    }
+    set_label_width(label);
 }
 
 static int hit(float x, float y) {
@@ -908,6 +946,25 @@ static void start_dock(void) {
     (*E)->PopLocalFrame(E, NULL);
 }
 
+/* The edge settings, written by DockSettings.java. */
+static void read_prefs(void) {
+    if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
+    jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
+    jobject prefs = OBJ(g_act->clazz, mid(Act, "getSharedPreferences",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences;"), STR("dock"), (jint)0);
+    if (!jex() && prefs) {
+        jclass Prefs = cls("android/content/SharedPreferences");
+        int on = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("edge_on"), 1) != 0;
+        int px = (*E)->CallIntMethod(E, prefs,
+            mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("edge_px"), (jint)-1);
+        if (!jex() && (on != g_edge_on || px != g_edge_px)) {
+            g_edge_on = on; g_edge_px = px; g_dirty = 1;
+        }
+    }
+    (*E)->PopLocalFrame(E, NULL);
+}
+
 static void refresh_apps(void) {
     int n;
     App *a = query_apps(&n);
@@ -943,6 +1000,7 @@ static void *render_thread(void *arg) {
     g_lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
     atomic_store(&a_looper, g_lp);
     init_jni();
+    read_prefs();
     init_choreographer();
     int loading = pthread_create(&g_loader, NULL, loader_thread, NULL) == 0;
     if (!loading) LOGE("no icon loader thread");
@@ -952,6 +1010,7 @@ static void *render_thread(void *arg) {
         if (g_check && g_win && g_resumed) {
             g_check = 0;
             start_dock();
+            read_prefs();
             refresh_apps();
             service();
             continue;
@@ -1040,6 +1099,8 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_loaded, 0);
     atomic_store(&a_stop, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
+    g_edge_on = 1; g_edge_px = -1;
+    atomic_store(&a_labelw, 0);
 
     ANativeActivityCallbacks *c = a->callbacks;
     c->onResume = on_resume;
