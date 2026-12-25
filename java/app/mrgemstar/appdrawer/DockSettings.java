@@ -3,13 +3,15 @@ package app.mrgemstar.appdrawer;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-/** Picks the one app pinned to the Smart Dock. */
+/** Drawer Settings: the app pinned to the Smart Dock, and the edge scroll space. */
 public class DockSettings extends Activity {
     static String pinned(Context c) {
         return c.getSharedPreferences("dock", MODE_PRIVATE).getString("pin", null);
@@ -21,7 +23,7 @@ public class DockSettings extends Activity {
         super.onCreate(b);
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setGravity(Gravity.CENTER);
+        page.setGravity(Gravity.CENTER_HORIZONTAL);     /* starts at the top */
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(page);
@@ -30,6 +32,8 @@ public class DockSettings extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        /* the overlay permission may just have been granted */
+        if (DockSetup.allowed(this)) startService(new Intent(this, DockService.class));
         show();
     }
 
@@ -64,6 +68,30 @@ public class DockSettings extends Activity {
         page.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
         page.addView(text(name, 14));
         setup();
+        edgeSettings();
+    }
+
+    /** The slider and keypad live in EdgeControls, which is only created while this is on. */
+    private void edgeSettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        Switch toggle = new Switch(this);
+        toggle.setText("Edge scroll space");
+        toggle.setTextColor(-1);
+        toggle.setTextSize(16);
+        toggle.setPadding(dp(24), dp(24), dp(24), dp(8));
+        toggle.setChecked(prefs.getBoolean("edge_on", true));
+        toggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton v, boolean on) {
+                prefs.edit().putBoolean("edge_on", on).apply();
+                holder.removeAllViews();
+                if (on) holder.addView(new EdgeControls(DockSettings.this));
+            }
+        });
+        page.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
+        if (toggle.isChecked()) holder.addView(new EdgeControls(this));
     }
 
     private void button(String label, View.OnClickListener action) {
@@ -74,10 +102,22 @@ public class DockSettings extends Activity {
     }
 
     private void setup() {
+        if (!DockSetup.allowed(this))
+            button("Allow 'Display over other apps'", new View.OnClickListener() {
+                public void onClick(View v) {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + getPackageName())));
+                }
+            });
         if (rikka.shizuku.Shizuku.pingBinder() && !DockService.shizukuReady())
             button("Allow Shizuku", new View.OnClickListener() {
                 public void onClick(View v) { rikka.shizuku.Shizuku.requestPermission(1); }
             });
+    }
+
+    static int dialogTheme() {
+        return Build.VERSION.SDK_INT >= 22 ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : AlertDialog.THEME_DEVICE_DEFAULT_DARK;
     }
 
     private void choose() {
@@ -90,9 +130,7 @@ public class DockSettings extends Activity {
         CharSequence[] names = new CharSequence[apps.size() + 1];
         names[0] = "None";
         for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).loadLabel(pm);
-        new AlertDialog.Builder(this, Build.VERSION.SDK_INT >= 22
-                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
-                : AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        new AlertDialog.Builder(this, dialogTheme())
                 .setTitle("Choose an app")
                 .setItems(names, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
