@@ -1,6 +1,4 @@
-[![Android](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml/badge.svg)](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml)
-
-# App Drawer
+# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc12, versionCode 12
 
 A home screen that is only an app grid, written in C (NativeActivity + JNI).
 The Smart Dock is in Java. No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeabi-v7a, x86_64, x86).
@@ -8,6 +6,8 @@ The Smart Dock is in Java. No Kotlin, no search bar, no A-Z index. Works on Andr
 ## Use
 - Tap: open app. Long press: App info. Back: jump to top.
 - The strips along the left and right edges only scroll; touching them never opens an app.
+- Drawer Settings (app icon): the dock shortcut, and "Edge scroll space" on/off with its width
+  (1 to 400 px per side; very large values are limited so one column of icons remains).
 - Smart Dock: drag the handle at least 40% of the way out. A tap does nothing.
 - Android 5 and 6: the dock lists running apps without Shizuku or root, but can only close them
   in the background (a full force stop still needs root).
@@ -17,9 +17,11 @@ Install, open it once, then Settings > Apps > Default apps > Home app > App Draw
 (exact menu names differ between phones).
 
 ## Recommendation
-**Uninstall or disable your stock launcher.** Use the smart dock for navigating apps. Shizuku/Shizako is a must to use it, won't use 200 MB DRAM like `com.android.launcher`, I promise it only takes about 50 MB.
+**Uninstall or disable your stock launcher.** Use the smart dock for navigating thru apps. You will need Shizuku or Shizako for it, but it won't use 200 MB DRAM like `com.android.launcher`, I've seen it max to max takes only 50 MB.
 
-- Keep in mind, on Android 10 (and above) the stock launcher is responsible for the recents and gesture navigation, another launcher can't replace it.
+## Precautions to be taken in mind
+On Android 10+ the stock launcher often provides
+Recents and gesture navigation, which a normal third-party app cannot replace. (Even with ADB.)
 
 ## Not included
 Widgets, shortcuts, wallpaper, notification dots, folders, work-profile apps.
