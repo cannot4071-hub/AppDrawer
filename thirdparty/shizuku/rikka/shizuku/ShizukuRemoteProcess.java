@@ -29,12 +29,12 @@ public class ShizukuRemoteProcess extends Process implements Parcelable {
     ShizukuRemoteProcess(IRemoteProcess remote) {
         this.remote = remote;
         try {
-            this.remote.asBinder().linkToDeath((IBinder.DeathRecipient) () -> {
-                this.remote = null;
+            this.remote.asBinder().linkToDeath(new IBinder.DeathRecipient() { @Override public void binderDied() {
+                ShizukuRemoteProcess.this.remote = null;
                 Log.v(TAG, "remote process is dead");
 
                 CACHE.remove(ShizukuRemoteProcess.this);
-            }, 0);
+            } }, 0);
         } catch (RemoteException e) {
             Log.e(TAG, "linkToDeath", e);
         }

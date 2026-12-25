@@ -45,11 +45,11 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
 
     @Override
     public void connected(IBinder binder) {
-        MAIN_HANDLER.post(() -> {
+        MAIN_HANDLER.post(new Runnable() { @Override public void run() {
                     for (ServiceConnection conn : connections) {
                         conn.onServiceConnected(componentName, binder);
                     }
-                }
+                } }
         );
 
         // Hold the binder, or linkToDeath will not work after reference to
@@ -57,7 +57,9 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
         this.binder = binder;
 
         try {
-            this.binder.linkToDeath(this::died, 0);
+            this.binder.linkToDeath(new IBinder.DeathRecipient() {
+                @Override public void binderDied() { died(); }
+            }, 0);
         } catch (RemoteException ignored) {
         }
     }
@@ -69,14 +71,14 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
         if (dead) return;
         dead = true;
 
-        MAIN_HANDLER.post(() -> {
+        MAIN_HANDLER.post(new Runnable() { @Override public void run() {
                     for (ServiceConnection conn : connections) {
                         conn.onServiceDisconnected(componentName);
                     }
 
                     connections.clear();
-                    ShizukuServiceConnections.remove(this);
-                }
+                    ShizukuServiceConnections.remove(ShizukuServiceConnection.this);
+                } }
         );
     }
 }

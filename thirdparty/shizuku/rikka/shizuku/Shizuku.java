@@ -69,9 +69,11 @@ public class Shizuku {
         }
     };
 
-    private static final IBinder.DeathRecipient DEATH_RECIPIENT = () -> {
-        binderReady = false;
-        onBinderReceived(null, null);
+    private static final IBinder.DeathRecipient DEATH_RECIPIENT = new IBinder.DeathRecipient() {
+        @Override public void binderDied() {
+            binderReady = false;
+            onBinderReceived(null, null);
+        }
     };
 
     private static boolean attachApplicationV13(IBinder binder, String packageName) throws RemoteException {
@@ -268,11 +270,11 @@ public class Shizuku {
     private static void addBinderReceivedListener(OnBinderReceivedListener listener, boolean sticky, Handler handler) {
         if (sticky && binderReady) {
             if (handler != null) {
-                handler.post(listener::onBinderReceived);
+                handler.post(new Runnable() { @Override public void run() { listener.onBinderReceived(); } });
             } else if (Looper.myLooper() == Looper.getMainLooper()) {
                 listener.onBinderReceived();
             } else {
-                MAIN_HANDLER.post(listener::onBinderReceived);
+                MAIN_HANDLER.post(new Runnable() { @Override public void run() { listener.onBinderReceived(); } });
             }
         }
         synchronized (RECEIVED_LISTENERS) {
@@ -289,7 +291,14 @@ public class Shizuku {
      */
     public static boolean removeBinderReceivedListener(OnBinderReceivedListener listener) {
         synchronized (RECEIVED_LISTENERS) {
-            return RECEIVED_LISTENERS.removeIf(holder -> holder.listener == listener);
+            boolean removed = false;
+            for (int i = RECEIVED_LISTENERS.size() - 1; i >= 0; i--) {
+                if (RECEIVED_LISTENERS.get(i).listener == listener) {
+                    RECEIVED_LISTENERS.remove(i);
+                    removed = true;
+                }
+            }
+            return removed;
         }
     }
 
@@ -297,12 +306,12 @@ public class Shizuku {
         synchronized (RECEIVED_LISTENERS) {
             for (ListenerHolder<OnBinderReceivedListener> holder : RECEIVED_LISTENERS) {
                 if (holder.handler != null) {
-                    holder.handler.post(holder.listener::onBinderReceived);
+                    holder.handler.post(new Runnable() { @Override public void run() { holder.listener.onBinderReceived(); } });
                 } else {
                     if (Looper.myLooper() == Looper.getMainLooper()) {
                         holder.listener.onBinderReceived();
                     } else {
-                        MAIN_HANDLER.post(holder.listener::onBinderReceived);
+                        MAIN_HANDLER.post(new Runnable() { @Override public void run() { holder.listener.onBinderReceived(); } });
                     }
                 }
             }
@@ -344,7 +353,14 @@ public class Shizuku {
      */
     public static boolean removeBinderDeadListener(OnBinderDeadListener listener) {
         synchronized (RECEIVED_LISTENERS) {
-            return DEAD_LISTENERS.removeIf(holder -> holder.listener == listener);
+            boolean removed = false;
+            for (int i = DEAD_LISTENERS.size() - 1; i >= 0; i--) {
+                if (DEAD_LISTENERS.get(i).listener == listener) {
+                    DEAD_LISTENERS.remove(i);
+                    removed = true;
+                }
+            }
+            return removed;
         }
     }
 
@@ -352,12 +368,12 @@ public class Shizuku {
         synchronized (RECEIVED_LISTENERS) {
             for (ListenerHolder<OnBinderDeadListener> holder : DEAD_LISTENERS) {
                 if (holder.handler != null) {
-                    holder.handler.post(holder.listener::onBinderDead);
+                    holder.handler.post(new Runnable() { @Override public void run() { holder.listener.onBinderDead(); } });
                 } else {
                     if (Looper.myLooper() == Looper.getMainLooper()) {
                         holder.listener.onBinderDead();
                     } else {
-                        MAIN_HANDLER.post(holder.listener::onBinderDead);
+                        MAIN_HANDLER.post(new Runnable() { @Override public void run() { holder.listener.onBinderDead(); } });
                     }
                 }
 
@@ -399,7 +415,14 @@ public class Shizuku {
      */
     public static boolean removeRequestPermissionResultListener(OnRequestPermissionResultListener listener) {
         synchronized (RECEIVED_LISTENERS) {
-            return PERMISSION_LISTENERS.removeIf(holder -> holder.listener == listener);
+            boolean removed = false;
+            for (int i = PERMISSION_LISTENERS.size() - 1; i >= 0; i--) {
+                if (PERMISSION_LISTENERS.get(i).listener == listener) {
+                    PERMISSION_LISTENERS.remove(i);
+                    removed = true;
+                }
+            }
+            return removed;
         }
     }
 
@@ -407,12 +430,12 @@ public class Shizuku {
         synchronized (RECEIVED_LISTENERS) {
             for (ListenerHolder<OnRequestPermissionResultListener> holder : PERMISSION_LISTENERS) {
                 if (holder.handler != null) {
-                    holder.handler.post(() -> holder.listener.onRequestPermissionResult(requestCode, result));
+                    holder.handler.post(new Runnable() { @Override public void run() { holder.listener.onRequestPermissionResult(requestCode, result); } });
                 } else {
                     if (Looper.myLooper() == Looper.getMainLooper()) {
                         holder.listener.onRequestPermissionResult(requestCode, result);
                     } else {
-                        MAIN_HANDLER.post(() -> holder.listener.onRequestPermissionResult(requestCode, result));
+                        MAIN_HANDLER.post(new Runnable() { @Override public void run() { holder.listener.onRequestPermissionResult(requestCode, result); } });
                     }
                 }
             }
