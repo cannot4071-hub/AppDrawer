@@ -76,26 +76,32 @@ public class DockSettings extends Activity {
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
-        /* a plain label, and next to it the button: same classic theme as the slider */
+        /* on/off is a two-position slider, so it looks and is coloured like the size slider */
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER);
         line.setPadding(0, dp(16), 0, 0);
         line.addView(text("Edge scroll space", 16));
-        ToggleButton toggle = new ToggleButton(this);
-        toggle.setTextOn("ON");
-        toggle.setTextOff("OFF");
-        toggle.setChecked(prefs.getBoolean("edge_on", true));
-        toggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            public void onCheckedChanged(CompoundButton v, boolean on) {
+        SeekBar toggle = new SeekBar(this);
+        toggle.setMax(1);                                /* 0 is off, 1 is on */
+        toggle.setProgress(prefs.getBoolean("edge_on", true) ? 1 : 0);
+        toggle.setPadding(dp(16), dp(12), dp(16), dp(12));
+        final TextView state = text(toggle.getProgress() == 1 ? "ON" : "OFF", 16);
+        toggle.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                boolean on = progress == 1;
                 prefs.edit().putBoolean("edge_on", on).apply();
+                state.setText(on ? "ON" : "OFF");
                 holder.removeAllViews();
                 if (on) holder.addView(new EdgeControls(DockSettings.this));
             }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
         });
-        line.addView(toggle, new LinearLayout.LayoutParams(dp(80), -2));
+        line.addView(toggle, new LinearLayout.LayoutParams(dp(96), -2));
+        line.addView(state, new LinearLayout.LayoutParams(dp(64), -2));
         page.addView(line, new LinearLayout.LayoutParams(-1, -2));
         page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
-        if (toggle.isChecked()) holder.addView(new EdgeControls(this));
+        if (toggle.getProgress() == 1) holder.addView(new EdgeControls(this));
     }
 
     private void button(String label, View.OnClickListener action) {
