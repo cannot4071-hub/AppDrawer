@@ -5,6 +5,9 @@
  *   tap         open app
  *   long press  open the system "App info" page (uninstall, etc.)
  *   back        jump to the top
+ *
+ * The strips along the left and right edges never open anything: they are for scrolling.
+ * Runs on Android 5.0+; anything newer is checked against sdk() before use.
  */
 #include <jni.h>
 #include <android/native_activity.h>
@@ -22,16 +25,19 @@
 #include <time.h>
 #include <unistd.h>
 #include <math.h>
+#include <dlfcn.h>
 
-#define EDGE 20               /* dead strip on the left and right, in pixels */
+#define EDGE_DP 32            /* scroll-only strip on the left and right */
+#define KEEP_ROWS 4           /* rows rendered ahead of, and kept behind, the screen */
 #define SELF_PKG "app.mrgemstar.appdrawer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
 
 typedef struct {
     char *pkg, *cls, *label;
     jobject ri;               /* global ref to ResolveInfo */
-    uint32_t *icon, *text;    /* premultiplied RGBA pixels */
-    int tried;
+    uint32_t *icon;           /* premultiplied RGBA pixels */
+    uint8_t *text;            /* label coverage; it is always white */
+    int tried;                /* the loader has taken it */
 } App;
 
 /* ---------- state owned by the render thread ---------- */
@@ -41,6 +47,8 @@ static ALooper *g_lp;
 static ANativeWindow *g_win;
 static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
+static int g_scroll_dir = 1;                   /* last way the list moved */
+static int g_edge;                             /* EDGE_DP in pixels */
 
 static App *g_apps;
 static int g_napps;
@@ -54,10 +62,24 @@ static int g_top, g_bot;          /* pixels covered by status / navigation bars 
 static float g_scroll, g_vel;
 static int g_touching, g_dragging, g_longfired, g_caught, g_press = -1;
 static float g_x0, g_y0, g_scroll0;
-static double g_tdown, g_tlast;
+static double g_tdown, g_tanim, g_tdrag;
 #define NSAMP 8
 static struct { double t; float y; } g_samp[NSAMP];
 static int g_nsamp;
+
+/* Choreographer (Android 7+), looked up at run time so older versions still load us */
+typedef struct AChoreographer AChoreographer;
+static AChoreographer *g_chor;
+static void (*g_post_frame)(AChoreographer *, void (*)(long, void *), void *);
+static int g_frame_pending;
+
+/* ---------- state shared with the icon loader ---------- */
+static atomic_flag s_apps_lock = ATOMIC_FLAG_INIT;   /* g_apps, and the rows below */
+static int g_first_row, g_end_row, g_row_cols = 4, g_row_dir = 1;
+static uint32_t g_gen;                               /* bumped when g_apps is replaced */
+static atomic_int a_loaded, a_stop;
+static _Atomic(ALooper *) a_loader;
+static pthread_t g_loader;
 
 /* ---------- state shared with the UI thread ---------- */
 static atomic_flag s_lock = ATOMIC_FLAG_INIT;
@@ -72,6 +94,11 @@ static pthread_t g_thread;
 
 static void lock(void)   { while (atomic_flag_test_and_set_explicit(&s_lock, memory_order_acquire)) usleep(50); }
 static void unlock(void) { atomic_flag_clear_explicit(&s_lock, memory_order_release); }
+static void apps_lock(void) {
+    while (atomic_flag_test_and_set_explicit(&s_apps_lock, memory_order_acquire)) usleep(200);
+}
+static void apps_unlock(void) { atomic_flag_clear_explicit(&s_apps_lock, memory_order_release); }
+static int sdk(void) { return g_act->sdkVersion; }
 
 static double now(void) {
     struct timespec ts;
@@ -99,12 +126,14 @@ static struct {
 #define VOID(o, ...) (*E)->CallVoidMethod(E, (o), __VA_ARGS__)
 #define STR(s)       (*E)->NewStringUTF(E, (s))
 
-static int jex(void) {
+/* The macros above use whichever E is in scope: the loader thread passes its own. */
+static int jex_in(JNIEnv *E) {
     if (!(*E)->ExceptionCheck(E)) return 0;
     (*E)->ExceptionDescribe(E);
     (*E)->ExceptionClear(E);
     return 1;
 }
+#define jex() jex_in(E)
 static jclass cls(const char *n) { return (*E)->FindClass(E, n); }
 static jclass gcls(const char *n) { return (*E)->NewGlobalRef(E, cls(n)); }
 static jmethodID mid(jclass c, const char *n, const char *s) { return (*E)->GetMethodID(E, c, n, s); }
@@ -132,17 +161,23 @@ static void init_jni(void) {
     j.pm = global(OBJ(act, j.getPM));
     j.getWindow = mid(Act, "getWindow", "()Landroid/view/Window;");
     j.getDecor = mid(cls("android/view/Window"), "getDecorView", "()Landroid/view/View;");
-    j.getInsets = mid(cls("android/view/View"), "getRootWindowInsets", "()Landroid/view/WindowInsets;");
-    jclass Insets = cls("android/view/WindowInsets");
-    j.insetTop = mid(Insets, "getSystemWindowInsetTop", "()I");
-    j.insetBottom = mid(Insets, "getSystemWindowInsetBottom", "()I");
+    if (sdk() >= 23) {
+        j.getInsets = mid(cls("android/view/View"), "getRootWindowInsets",
+                          "()Landroid/view/WindowInsets;");
+        jclass Insets = cls("android/view/WindowInsets");
+        j.insetTop = mid(Insets, "getSystemWindowInsetTop", "()I");
+        j.insetBottom = mid(Insets, "getSystemWindowInsetBottom", "()I");
+    }
     j.getResForApp = mid(cls("android/content/pm/PackageManager"), "getResourcesForApplication",
                          "(Landroid/content/pm/ApplicationInfo;)Landroid/content/res/Resources;");
     j.getDrawable = mid(cls("android/content/res/Resources"), "getDrawable",
                         "(ILandroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;");
-    j.Adaptive = gcls("android/graphics/drawable/AdaptiveIconDrawable");
-    j.getBg = mid(j.Adaptive, "getBackground", "()Landroid/graphics/drawable/Drawable;");
-    j.getFg = mid(j.Adaptive, "getForeground", "()Landroid/graphics/drawable/Drawable;");
+    j.Adaptive = NULL;
+    if (sdk() >= 26) {
+        j.Adaptive = gcls("android/graphics/drawable/AdaptiveIconDrawable");
+        j.getBg = mid(j.Adaptive, "getBackground", "()Landroid/graphics/drawable/Drawable;");
+        j.getFg = mid(j.Adaptive, "getForeground", "()Landroid/graphics/drawable/Drawable;");
+    }
 
     jobject res = OBJ(act, j.getRes);
     jobject dm = OBJ(res, mid(cls("android/content/res/Resources"), "getDisplayMetrics",
@@ -154,7 +189,7 @@ static void init_jni(void) {
     if (g_textscale < 0.5f) g_textscale = g_density;
     if (g_textscale > g_density * 1.3f) g_textscale = g_density * 1.3f;
     g_icon = (int)(56 * g_density + 0.5f);
-    g_tw = (int)(92 * g_density);
+    g_tw = (int)(82 * g_density);
     g_th = (int)(22 * g_density);
 
     j.Intent = gcls("android/content/Intent");
@@ -284,7 +319,7 @@ static uint64_t hash_str(uint64_t h, const char *s) {
     return (h ^ 0xff) * 1099511628211ULL;
 }
 
-static uint32_t *grab_pixels(jobject bmp, int w, int h) {
+static uint32_t *grab_pixels(JNIEnv *E, jobject bmp, int w, int h) {
     AndroidBitmapInfo info;
     void *src;
     if (AndroidBitmap_getInfo(E, bmp, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return NULL;
@@ -297,9 +332,20 @@ static uint32_t *grab_pixels(jobject bmp, int w, int h) {
     return out;
 }
 
+/* Labels are white, so one byte per pixel (alpha) is enough. */
+static uint8_t *grab_alpha(JNIEnv *E, jobject bmp, int w, int h) {
+    uint32_t *px = grab_pixels(E, bmp, w, h);
+    if (!px) return NULL;
+    uint8_t *out = malloc((size_t)w * h);
+    if (out)
+        for (size_t i = 0; i < (size_t)w * h; i++) out[i] = (uint8_t)(px[i] >> 24);
+    free(px);
+    return out;
+}
+
 /* The icon from the app's own APK, bypassing any shape/theme the phone applies. */
-static jobject own_icon(App *a) {
-    jobject ai = (*E)->GetObjectField(E, a->ri, j.activityInfo);
+static jobject own_icon(JNIEnv *E, jobject ri) {
+    jobject ai = (*E)->GetObjectField(E, ri, j.activityInfo);
     jint id = (*E)->CallIntMethod(E, ai, j.getIconRes);
     if (!jex() && id) {
         jobject res = OBJ(j.pm, j.getResForApp, (*E)->GetObjectField(E, ai, j.appInfo));
@@ -308,38 +354,37 @@ static jobject own_icon(App *a) {
             if (!jex() && d) return d;
         }
     }
-    jobject d = OBJ(a->ri, j.loadIcon, j.pm);
+    jobject d = OBJ(ri, j.loadIcon, j.pm);
     return jex() ? NULL : d;
 }
 
-static void draw_layer(jobject d, int inset) {
+static void draw_layer(JNIEnv *E, jobject d, int inset) {
     if (!d) return;
     VOID(d, j.setBounds, -inset, -inset, g_icon + inset, g_icon + inset);
     VOID(d, j.draw, j.iconCanvas);
     jex();
 }
 
-static void render_app(App *a) {
-    a->tried = 1;
+static void render_app(JNIEnv *E, jobject ri, uint32_t **icon, uint8_t **text) {
     if ((*E)->PushLocalFrame(E, 32)) { jex(); return; }
-    jobject d = own_icon(a);
+    jobject d = own_icon(E, ri);
     if (d) {
         VOID(j.iconBmp, j.erase, (jint)0);
-        if ((*E)->IsInstanceOf(E, d, j.Adaptive)) {
+        if (j.Adaptive && (*E)->IsInstanceOf(E, d, j.Adaptive)) {
             /* draw the two square layers ourselves, so no mask is applied;
              * the visible area is the middle 72 of 108 units */
             jobject bg = OBJ(d, j.getBg);
             jex();
-            draw_layer(bg, g_icon / 4);
+            draw_layer(E, bg, g_icon / 4);
             jobject fg = OBJ(d, j.getFg);
             jex();
-            draw_layer(fg, g_icon / 4);
+            draw_layer(E, fg, g_icon / 4);
         } else {
-            draw_layer(d, 0);
+            draw_layer(E, d, 0);
         }
-        a->icon = grab_pixels(j.iconBmp, g_icon, g_icon);
+        *icon = grab_pixels(E, j.iconBmp, g_icon, g_icon);
     }
-    jobject lab = OBJ(a->ri, j.loadLabel, j.pm);
+    jobject lab = OBJ(ri, j.loadLabel, j.pm);
     if (!jex() && lab) {
         jobject cut = (*E)->CallStaticObjectMethod(E, j.TextUtils, j.ellipsize, lab, j.paint,
                                                    (double)(g_tw - 4 * g_density), j.truncEnd);
@@ -348,10 +393,81 @@ static void render_app(App *a) {
             VOID(j.textBmp, j.erase, (jint)0);
             VOID(j.textCanvas, j.drawText, s, (double)(g_tw / 2.0f),
                  (double)(g_th / 2.0f + 12.0f * g_textscale * 0.35f), j.paint);
-            if (!jex()) a->text = grab_pixels(j.textBmp, g_tw, g_th);
+            if (!jex()) *text = grab_alpha(E, j.textBmp, g_tw, g_th);
         }
     }
     (*E)->PopLocalFrame(E, NULL);
+}
+
+/* ---------- icon loader thread ---------- */
+static int first_missing(int from, int to) {
+    if (from < 0) from = 0;
+    if (to > g_napps) to = g_napps;
+    for (int i = from; i < to; i++)
+        if (!g_apps[i].tried) return i;
+    return -1;
+}
+
+/* On screen first, then the way we are scrolling, then behind. Call with apps_lock. */
+static int next_wanted(void) {
+    int a = g_first_row * g_row_cols, b = g_end_row * g_row_cols;
+    int keep = KEEP_ROWS * g_row_cols;
+    if (b <= a) return -1;
+    int i = first_missing(a, b);
+    if (i < 0) i = g_row_dir >= 0 ? first_missing(b, b + keep) : first_missing(a - keep, a);
+    if (i < 0) i = g_row_dir >= 0 ? first_missing(a - keep, a) : first_missing(b, b + keep);
+    return i;
+}
+
+static void wake(void);
+
+/* Loading an icon opens another app's APK: far too slow to do between two frames. */
+static void *loader_thread(void *arg) {
+    (void)arg;
+    JavaVM *vm = g_act->vm;
+    JNIEnv *env;
+    if ((*vm)->AttachCurrentThread(vm, (void *)&env, NULL) != 0) return NULL;
+    atomic_store(&a_loader, ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS));
+    while (!atomic_load(&a_stop)) {
+        apps_lock();
+        int i = next_wanted();
+        jobject ri = NULL;
+        uint32_t gen = g_gen;
+        if (i >= 0) {
+            g_apps[i].tried = 1;
+            ri = (*env)->NewLocalRef(env, g_apps[i].ri);
+        }
+        apps_unlock();
+        if (i < 0) {
+            int fd, events;
+            void *data;
+            ALooper_pollOnce(-1, &fd, &events, &data);
+            continue;
+        }
+        uint32_t *icon = NULL;
+        uint8_t *text = NULL;
+        if (ri) {
+            render_app(env, ri, &icon, &text);
+            (*env)->DeleteLocalRef(env, ri);
+        }
+        apps_lock();
+        /* the list may have changed, or the row scrolled far away, meanwhile */
+        if (gen == g_gen && g_apps[i].tried && !g_apps[i].icon && !g_apps[i].text) {
+            g_apps[i].icon = icon; g_apps[i].text = text;
+            icon = NULL; text = NULL;
+        }
+        apps_unlock();
+        free(icon); free(text);
+        atomic_store(&a_loaded, 1);
+        wake();
+    }
+    (*vm)->DetachCurrentThread(vm);
+    return NULL;
+}
+
+static void wake_loader(void) {
+    ALooper *l = atomic_load(&a_loader);
+    if (l) ALooper_wake(l);
 }
 
 /* ---------- actions ---------- */
@@ -404,10 +520,12 @@ static void relayout(int w, int h) {
     if (w <= 0 || h <= 0) return;
     if (w != g_W || h != g_H) g_dirty = 1;
     g_W = w; g_H = h;
-    g_cols = (int)((w - 2 * EDGE) / (96 * g_density));
+    g_edge = (int)(EDGE_DP * g_density);
+    if (g_edge > w / 10) g_edge = w / 10;
+    g_cols = (int)((w - 2 * g_edge) / (84 * g_density));
     if (g_cols < 3) g_cols = 3;
     if (g_cols > 8) g_cols = 8;
-    g_cw = (w - 2 * EDGE) / g_cols;
+    g_cw = (w - 2 * g_edge) / g_cols;
     g_rowh = (int)(104 * g_density);
     g_padtop = (int)(12 * g_density);
     g_padbot = (int)(24 * g_density);
@@ -416,9 +534,9 @@ static void relayout(int w, int h) {
 static int hit(float x, float y) {
     if (y < g_top || y >= g_H - g_bot) return -1;
     float cy = y - g_top + g_scroll - g_padtop;
-    if (x < EDGE || x >= g_W - EDGE) return -1;
+    if (x < g_edge || x >= g_W - g_edge) return -1;
     if (cy < 0 || g_cw <= 0 || g_rowh <= 0) return -1;
-    int c = (int)((x - EDGE) / g_cw), r = (int)(cy / g_rowh);
+    int c = (int)((x - g_edge) / g_cw), r = (int)(cy / g_rowh);
     if (c >= g_cols) return -1;
     int i = r * g_cols + c;
     return i < g_napps ? i : -1;
@@ -446,6 +564,18 @@ static void blit(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int
         uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
         const uint32_t *s = src + (size_t)r * sw;
         for (int c = x0; c < x1; c++) d[c] = over(s[c], d[c]);
+    }
+}
+
+static void blit_text(const ANativeWindow_Buffer *b, const uint8_t *src, int sw, int sh, int x, int y) {
+    int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
+    int x1 = x + sw > b->width ? b->width - x : sw;
+    int y1 = y + sh > b->height ? b->height - y : sh;
+    for (int r = y0; r < y1; r++) {
+        uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
+        const uint8_t *s = src + (size_t)r * sw;
+        for (int c = x0; c < x1; c++)
+            if (s[c]) d[c] = over(s[c] * 0x01010101u, d[c]);
     }
 }
 
@@ -479,7 +609,6 @@ static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
 
 /* Memory follows the screen, not the number of installed apps: drop the pixels of
  * apps more than KEEP_ROWS above or below what is visible. */
-#define KEEP_ROWS 2
 static void trim_icons(int first_row, int end_row) {
     int from = (first_row - KEEP_ROWS) * g_cols, to = (end_row + KEEP_ROWS) * g_cols;
     for (int i = 0; i < g_napps; i++) {
@@ -493,6 +622,7 @@ static void trim_icons(int first_row, int end_row) {
 
 static void draw_frame(void) {
     ANativeWindow_Buffer b;
+    g_dirty = 0;
     if (ANativeWindow_lock(g_win, &b, NULL) < 0) return;
     if (b.format != 1 && b.format != 2) { ANativeWindow_unlockAndPost(g_win); return; }
     relayout(b.width, b.height);
@@ -505,39 +635,61 @@ static void draw_frame(void) {
     if (first < 0) first = 0;
     int m = (int)(8 * g_density);
     int r;
+    apps_lock();
     for (r = first; ; r++) {
         int ty = g_top + g_padtop + r * g_rowh - sc;
         if (ty >= b.height || r * g_cols >= g_napps) break;
         for (int c = 0; c < g_cols; c++) {
             int i = r * g_cols + c;
             if (i >= g_napps) break;
-            int tx = EDGE + c * g_cw;
+            int tx = g_edge + c * g_cw;
             App *a = &g_apps[i];
-            if (!a->tried) render_app(a);
             if (i == g_press)
                 highlight(&b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
             if (a->icon) blit(&b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
-            if (a->text) blit(&b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
+            if (a->text) blit_text(&b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
                               ty + m + g_icon + m / 2);
         }
     }
     /* keep scrolled icons out from under the system bars */
     fill_background(&b, 0, g_top);
     fill_background(&b, b.height - g_bot, b.height);
-    ANativeWindow_unlockAndPost(g_win);
+    int moved = first != g_first_row || r != g_end_row || g_cols != g_row_cols;
+    g_first_row = first; g_end_row = r; g_row_cols = g_cols; g_row_dir = g_scroll_dir;
     trim_icons(first, r);
-    g_dirty = 0;
+    apps_unlock();
+    if (moved) wake_loader();
+    ANativeWindow_unlockAndPost(g_win);
 }
 
 /* ---------- input ---------- */
 static void add_sample(double t, float y) {
     if (g_nsamp == NSAMP) {
-        memcpy(g_samp, g_samp + 1, sizeof(g_samp[0]) * (NSAMP - 1));
+        for (int i = 1; i < NSAMP; i++) g_samp[i - 1] = g_samp[i];   /* ranges overlap */
         g_nsamp--;
     }
     g_samp[g_nsamp].t = t;
     g_samp[g_nsamp].y = y;
     g_nsamp++;
+}
+
+/* Finger position at time t, interpolated between touch events. Touch and display
+ * run at unrelated rates; using the newest event as is makes scrolling judder. */
+static float finger_at(double t) {
+    int i = g_nsamp - 1;
+    if (t >= g_samp[i].t) return g_samp[i].y;
+    while (i > 0 && g_samp[i - 1].t > t) i--;
+    if (i == 0) return g_samp[0].y;
+    double span = g_samp[i].t - g_samp[i - 1].t;
+    float f = span > 0 ? (float)((t - g_samp[i - 1].t) / span) : 1;
+    return g_samp[i - 1].y + (g_samp[i].y - g_samp[i - 1].y) * f;
+}
+
+static void drag_to(float y) {
+    float before = g_scroll;
+    g_scroll = g_scroll0 - (y - g_y0);
+    clamp_scroll();
+    if (g_scroll != before) g_scroll_dir = g_scroll > before ? 1 : -1;
 }
 
 static float fling_velocity(double tup) {
@@ -572,19 +724,19 @@ static void on_motion(AInputEvent *ev) {
         if (!g_touching) break;
         add_sample(t, y);
         if (!g_dragging && (y - g_y0 > slop || g_y0 - y > slop || x - g_x0 > slop || g_x0 - x > slop)) {
-            g_dragging = 1; g_press = -1; g_y0 = y; g_scroll0 = g_scroll; g_dirty = 1;
-        }
-        if (g_dragging) {
-            g_scroll = g_scroll0 - (y - g_y0);
-            clamp_scroll();
+            g_dragging = 1; g_press = -1; g_y0 = y; g_scroll0 = g_scroll; g_tdrag = t;
             g_dirty = 1;
         }
+        if (g_dragging) g_dirty = 1;             /* the next frame moves the list */
         break;
     case AMOTION_EVENT_ACTION_UP:
         if (!g_touching) break;
         g_touching = 0;
         if (g_dragging) {
+            drag_to(y);
             g_vel = fling_velocity(t);
+            if (g_vel != 0) g_scroll_dir = g_vel > 0 ? 1 : -1;
+            g_tanim = now();
         } else if (!g_longfired && !g_caught) {
             int i = hit(x, y);
             if (i >= 0) launch(i);
@@ -592,7 +744,7 @@ static void on_motion(AInputEvent *ev) {
         g_press = -1; g_dirty = 1;
         break;
     case AMOTION_EVENT_ACTION_CANCEL:
-        g_touching = 0; g_press = -1; g_dirty = 1;
+        g_touching = 0; g_dragging = 0; g_press = -1; g_dirty = 1;
         break;
     case AMOTION_EVENT_ACTION_SCROLL:           /* mouse wheel / trackpad */
         g_scroll -= AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0) * 64 * g_density;
@@ -621,6 +773,12 @@ static void drain_input(void) {
 /* How much of our full-window surface sits under the system bars. */
 static void update_insets(int ctop, int cbot) {
     int top = ctop, bot = (cbot > 0 && g_H > cbot) ? g_H - cbot : 0;
+    if (sdk() < 23) {                       /* the content rect is all there is */
+        if (top < 0 || top > g_H / 4) top = 0;
+        if (bot < 0 || bot > g_H / 4) bot = 0;
+        if (top != g_top || bot != g_bot) { g_top = top; g_bot = bot; g_dirty = 1; }
+        return;
+    }
     if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
     jobject win = OBJ(g_act->clazz, j.getWindow);
     jobject decor = (!jex() && win) ? OBJ(win, j.getDecor) : NULL;
@@ -638,7 +796,63 @@ static void update_insets(int ctop, int cbot) {
     if (top != g_top || bot != g_bot) { g_top = top; g_bot = bot; g_dirty = 1; }
 }
 
-/* One pass: sync with the UI thread, handle input, animate, draw. */
+static int animating(void) { return g_vel != 0 && g_resumed; }
+
+/* Advance to now and draw. */
+static void frame(void) {
+    if (!g_win || g_quit) return;
+    double t = now();
+    int behind = 0;
+    if (animating()) {
+        float dt = (float)(t - g_tanim);
+        if (dt > 0.05f) dt = 0.05f;
+        float keep = expf(-3.0f * dt);
+        g_scroll += g_vel * (1 - keep) / 3.0f;        /* exact for any frame length */
+        g_vel *= keep;
+        if (g_vel < 20 * g_density && g_vel > -20 * g_density) g_vel = 0;
+        clamp_scroll();
+        g_dirty = 1;
+    } else if (g_touching && g_dragging) {
+        double at = t - 0.005;
+        if (at < g_tdrag) at = g_tdrag;
+        drag_to(finger_at(at));
+        behind = at < g_samp[g_nsamp - 1].t;          /* finish the move next frame */
+    }
+    g_tanim = t;
+    if (g_dirty) draw_frame();
+    if (behind) g_dirty = 1;
+}
+
+static int wants_frame(void) { return g_win && !g_quit && (g_dirty || animating()); }
+
+static void on_vsync(long unused, void *data) {
+    (void)unused; (void)data;
+    g_frame_pending = 0;
+    frame();
+}
+
+/* Draw on the next vsync where we can; otherwise now, paced by the window's buffers. */
+static void schedule(void) {
+    if (!wants_frame()) return;
+    if (!g_chor) { frame(); return; }
+    if (!g_frame_pending) {
+        g_frame_pending = 1;
+        g_post_frame(g_chor, on_vsync, NULL);
+    }
+}
+
+static void init_choreographer(void) {
+    g_chor = NULL;
+    if (sdk() < 24) return;
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib) return;
+    AChoreographer *(*get)(void) = (AChoreographer *(*)(void))dlsym(lib, "AChoreographer_getInstance");
+    g_post_frame = (void (*)(AChoreographer *, void (*)(long, void *), void *))
+        dlsym(lib, "AChoreographer_postFrameCallback");
+    if (get && g_post_frame) g_chor = get();
+}
+
+/* One pass: sync with the UI thread, handle input, ask for a frame. */
 static void service(void) {
     lock();
     ANativeWindow *w = s_win;
@@ -662,34 +876,24 @@ static void service(void) {
         atomic_store(&a_q, q);
     }
     if (evt) {   /* coming back to the home screen: start at the top, re-check apps */
-        g_check = 1; g_scroll = 0; g_vel = 0; g_touching = 0; g_press = -1;
+        g_check = 1; g_scroll = 0; g_vel = 0; g_touching = 0; g_dragging = 0; g_press = -1;
     }
     g_resumed = resumed;
     if (redraw) g_dirty = 1;
+    if (atomic_exchange(&a_loaded, 0)) g_dirty = 1;
     if (g_win) relayout(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
 
-    if (g_win && (g_dirty || redraw)) update_insets(ctop, cbot);
+    if (g_win && redraw) update_insets(ctop, cbot);
 
     drain_input();
 
-    double t = now();
-    float dt = (float)(t - g_tlast);
-    g_tlast = t;
-    if (dt > 0.032f) dt = 0.016f;
-    if (g_vel != 0 && g_resumed) {
-        g_scroll += g_vel * dt;
-        g_vel *= expf(-3.0f * dt);
-        if (g_vel < 30 && g_vel > -30) g_vel = 0;
-        clamp_scroll();
-        g_dirty = 1;
-    }
-    if (g_touching && !g_dragging && !g_longfired && g_press >= 0 && t - g_tdown >= 0.5) {
+    if (g_touching && !g_dragging && !g_longfired && g_press >= 0 && now() - g_tdown >= 0.5) {
         g_longfired = 1;
         app_info(g_press);
         g_press = -1;
         g_dirty = 1;
     }
-    if (g_dirty && g_win && !g_quit) draw_frame();
+    schedule();
 }
 
 /* (Re)start the dock; it stops itself if its permissions are missing. */
@@ -712,20 +916,21 @@ static void refresh_apps(void) {
     for (int i = 0; i < n; i++) sig = hash_str(hash_str(hash_str(sig, a[i].pkg), a[i].cls), a[i].label);
     if (g_apps && sig == g_sig) { free_apps(a, n); return; }
 
+    apps_lock();
     for (int i = 0; i < n; i++)            /* keep already rendered icons */
         for (int k = 0; k < g_napps; k++)
             if (!strcmp(a[i].pkg, g_apps[k].pkg) && !strcmp(a[i].cls, g_apps[k].cls) &&
                 !strcmp(a[i].label, g_apps[k].label)) {
                 a[i].icon = g_apps[k].icon; g_apps[k].icon = NULL;
                 a[i].text = g_apps[k].text; g_apps[k].text = NULL;
-                a[i].tried = g_apps[k].tried;
+                a[i].tried = a[i].icon || a[i].text;   /* half-loaded ones start over */
                 break;
             }
     free_apps(g_apps, g_napps);
     g_apps = a; g_napps = n; g_sig = sig;
-    g_press = -1; g_dirty = 1;
-
-    g_dirty = 1;   /* icons are rendered by draw_frame, only for rows near the screen */
+    g_gen++;
+    apps_unlock();
+    g_press = -1; g_dirty = 1;   /* the loader renders icons only for rows near the screen */
 }
 
 static void *render_thread(void *arg) {
@@ -738,6 +943,9 @@ static void *render_thread(void *arg) {
     g_lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
     atomic_store(&a_looper, g_lp);
     init_jni();
+    init_choreographer();
+    int loading = pthread_create(&g_loader, NULL, loader_thread, NULL) == 0;
+    if (!loading) LOGE("no icon loader thread");
 
     service();
     while (!g_quit) {
@@ -749,7 +957,7 @@ static void *render_thread(void *arg) {
             continue;
         }
         int timeout = -1;
-        if (g_vel != 0 && g_resumed) {
+        if (!g_chor && wants_frame()) {
             timeout = 0;
         } else if (g_touching && !g_dragging && !g_longfired && g_press >= 0) {
             timeout = (int)((0.5 - (now() - g_tdown)) * 1000) + 1;
@@ -764,6 +972,9 @@ static void *render_thread(void *arg) {
     if (g_q) AInputQueue_detachLooper(g_q);
     atomic_store(&a_q, NULL);
     atomic_store(&a_win, NULL);
+    atomic_store(&a_stop, 1);
+    wake_loader();
+    if (loading) pthread_join(g_loader, NULL);
     free_apps(g_apps, g_napps);
     g_apps = NULL; g_napps = 0;
     (*vm)->DetachCurrentThread(vm);
@@ -825,6 +1036,10 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_win, NULL);
     atomic_store(&a_q, NULL);
     atomic_store(&a_looper, NULL);
+    atomic_store(&a_loader, NULL);
+    atomic_store(&a_loaded, 0);
+    atomic_store(&a_stop, 0);
+    g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
 
     ANativeActivityCallbacks *c = a->callbacks;
     c->onResume = on_resume;
