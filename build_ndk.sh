@@ -21,8 +21,13 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
     -landroid -llog -ljnigraphics -lm
 done
 
+# the Smart Dock (Java)
+mkdir -p "$OUT/classes"
+javac -nowarn --release 8 -cp "$JAR" -d "$OUT/classes" $(find "$ROOT/java" -name "*.java")
+"$BT/d8" --min-api 26 --lib "$JAR" --output "$OUT/apk" $(find "$OUT/classes" -name "*.class")
+
 "$BT/aapt" package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$JAR" -F "$OUT/unaligned.apk"
-(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib)
+(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib classes.dex)
 "$BT/zipalign" -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
 # Signing: use the key from the environment, else a throwaway one (test builds only).
 if [ -n "${KEYSTORE_FILE:-}" ]; then

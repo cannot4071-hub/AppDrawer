@@ -36,14 +36,19 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
     -o "$OUT/apk/lib/$abi/libappdrawer.so" "$ROOT/src/appdrawer.c" "${stubargs[@]}"
 done
 
+# the Smart Dock (Java)
+mkdir -p "$OUT/classes"
+javac -nowarn --release 8 -cp "$ANDROID_JAR" -d "$OUT/classes" $(find "$ROOT/java" -name "*.java")
+dalvik-exchange --dex --min-sdk-version=26 --output="$OUT/apk/classes.dex" "$OUT/classes"
+
 aapt package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$ANDROID_JAR" -F "$OUT/unaligned.apk"
-(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib)
+(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib classes.dex)
 zipalign -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
 
 KS="$ROOT/signing.keystore"
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass appdrawer -keypass appdrawer \
   -alias appdrawer -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=mrgemstar"
 apksigner sign --ks "$KS" --ks-pass pass:appdrawer --key-pass pass:appdrawer \
-  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc1.apk" "$OUT/aligned.apk"
-apksigner verify "$OUT/appdrawer-1.0.0.0-rc1.apk"
-echo "Built $OUT/appdrawer-1.0.0.0-rc1.apk"
+  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc2.apk" "$OUT/aligned.apk"
+apksigner verify "$OUT/appdrawer-1.0.0.0-rc2.apk"
+echo "Built $OUT/appdrawer-1.0.0.0-rc2.apk"

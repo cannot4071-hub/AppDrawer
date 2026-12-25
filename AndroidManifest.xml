@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.mrgemstar.appdrawer"
-    android:versionCode="1"
-    android:versionName="1.0.0.0-rc1">
+    android:versionCode="2"
+    android:versionName="1.0.0.0-rc2">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -11,10 +11,15 @@
     <!-- Needed to enumerate every launchable app on Android 11+ -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
     <application
         android:label="App Drawer"
         android:icon="@mipmap/ic_launcher"
-        android:hasCode="false"
+        android:hasCode="true"
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -46,5 +51,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity android:name="app.mrgemstar.appdrawer.DockSetup" android:label="Smart Dock"
+            android:exported="false" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- DockSetup is listed by the drawer itself; see the filter below -->
+        <activity-alias android:name="app.mrgemstar.appdrawer.DockIcon" android:label="Smart Dock"
+            android:targetActivity="app.mrgemstar.appdrawer.DockSetup" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <service android:name="app.mrgemstar.appdrawer.DockService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Edge dock for switching between recent apps" />
+        </service>
     </application>
 </manifest>

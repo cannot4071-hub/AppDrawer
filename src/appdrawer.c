@@ -48,6 +48,7 @@ static uint64_t g_sig;
 static float g_density = 2.75f, g_textscale = 2.75f;
 static int g_icon, g_tw, g_th;                 /* icon size, label bitmap size */
 static int g_W, g_H, g_cols = 4, g_cw, g_rowh, g_padtop, g_padbot;
+static int g_top, g_bot;          /* pixels covered by status / navigation bars */
 
 static float g_scroll, g_vel;
 static int g_touching, g_dragging, g_longfired, g_caught, g_press = -1;
@@ -62,6 +63,7 @@ static atomic_flag s_lock = ATOMIC_FLAG_INIT;
 static ANativeWindow *s_win;
 static AInputQueue *s_q;
 static int s_resumed, s_redraw, s_resume_evt, s_quit;
+static int s_ctop, s_cbot;         /* content rect from the system */
 static _Atomic(ANativeWindow *) a_win;   /* what the render thread is using */
 static _Atomic(AInputQueue *) a_q;
 static _Atomic(ALooper *) a_looper;
@@ -85,6 +87,10 @@ static struct {
     jmethodID loadLabel, loadIcon, toString;
     jfieldID activityInfo, packageName, name;
     jmethodID erase, setBounds, draw, ellipsize, drawText;
+    jmethodID getWindow, getDecor, getInsets, insetTop, insetBottom;
+    jmethodID getResForApp, getIconRes, getDrawable, getBg, getFg;
+    jfieldID appInfo;
+    jclass Adaptive;
     jobject pm, iconBmp, iconCanvas, textBmp, textCanvas, paint, truncEnd;
 } j;
 
@@ -123,6 +129,19 @@ static void init_jni(void) {
     j.getRes = mid(Act, "getResources", "()Landroid/content/res/Resources;");
     j.startActivity = mid(Act, "startActivity", "(Landroid/content/Intent;)V");
     j.pm = global(OBJ(act, j.getPM));
+    j.getWindow = mid(Act, "getWindow", "()Landroid/view/Window;");
+    j.getDecor = mid(cls("android/view/Window"), "getDecorView", "()Landroid/view/View;");
+    j.getInsets = mid(cls("android/view/View"), "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+    jclass Insets = cls("android/view/WindowInsets");
+    j.insetTop = mid(Insets, "getSystemWindowInsetTop", "()I");
+    j.insetBottom = mid(Insets, "getSystemWindowInsetBottom", "()I");
+    j.getResForApp = mid(cls("android/content/pm/PackageManager"), "getResourcesForApplication",
+                         "(Landroid/content/pm/ApplicationInfo;)Landroid/content/res/Resources;");
+    j.getDrawable = mid(cls("android/content/res/Resources"), "getDrawable",
+                        "(ILandroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;");
+    j.Adaptive = gcls("android/graphics/drawable/AdaptiveIconDrawable");
+    j.getBg = mid(j.Adaptive, "getBackground", "()Landroid/graphics/drawable/Drawable;");
+    j.getFg = mid(j.Adaptive, "getForeground", "()Landroid/graphics/drawable/Drawable;");
 
     jobject res = OBJ(act, j.getRes);
     jobject dm = OBJ(res, mid(cls("android/content/res/Resources"), "getDisplayMetrics",
@@ -161,6 +180,8 @@ static void init_jni(void) {
     jclass AI = cls("android/content/pm/ActivityInfo");
     j.packageName = (*E)->GetFieldID(E, AI, "packageName", "Ljava/lang/String;");
     j.name = (*E)->GetFieldID(E, AI, "name", "Ljava/lang/String;");
+    j.getIconRes = mid(AI, "getIconResource", "()I");
+    j.appInfo = (*E)->GetFieldID(E, AI, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
     j.toString = mid(cls("java/lang/CharSequence"), "toString", "()Ljava/lang/String;");
 
     jclass Bitmap = cls("android/graphics/Bitmap");
@@ -233,7 +254,10 @@ static App *query_apps(int *out_n) {
         jobject ai = ri ? (*E)->GetObjectField(E, ri, j.activityInfo) : NULL;
         if (ai) {
             char *pkg = dup_jstr((*E)->GetObjectField(E, ai, j.packageName));
-            if (strcmp(pkg, SELF_PKG)) {
+            char *name = dup_jstr((*E)->GetObjectField(E, ai, j.name));
+            int self = !strcmp(pkg, SELF_PKG) && !strcmp(name, "android.app.NativeActivity");
+            free(name);
+            if (!self) {   /* hide the drawer itself, keep the Smart Dock icon */
                 jobject lab = OBJ(ri, j.loadLabel, j.pm);
                 jstring labs = (!jex() && lab) ? OBJ(lab, j.toString) : NULL;
                 a[n].pkg = pkg;
@@ -272,15 +296,47 @@ static uint32_t *grab_pixels(jobject bmp, int w, int h) {
     return out;
 }
 
+/* The icon from the app's own APK, bypassing any shape/theme the phone applies. */
+static jobject own_icon(App *a) {
+    jobject ai = (*E)->GetObjectField(E, a->ri, j.activityInfo);
+    jint id = (*E)->CallIntMethod(E, ai, j.getIconRes);
+    if (!jex() && id) {
+        jobject res = OBJ(j.pm, j.getResForApp, (*E)->GetObjectField(E, ai, j.appInfo));
+        if (!jex() && res) {
+            jobject d = OBJ(res, j.getDrawable, id, NULL);
+            if (!jex() && d) return d;
+        }
+    }
+    jobject d = OBJ(a->ri, j.loadIcon, j.pm);
+    return jex() ? NULL : d;
+}
+
+static void draw_layer(jobject d, int inset) {
+    if (!d) return;
+    VOID(d, j.setBounds, -inset, -inset, g_icon + inset, g_icon + inset);
+    VOID(d, j.draw, j.iconCanvas);
+    jex();
+}
+
 static void render_app(App *a) {
     a->tried = 1;
     if ((*E)->PushLocalFrame(E, 32)) { jex(); return; }
-    jobject d = OBJ(a->ri, j.loadIcon, j.pm);
-    if (!jex() && d) {
+    jobject d = own_icon(a);
+    if (d) {
         VOID(j.iconBmp, j.erase, (jint)0);
-        VOID(d, j.setBounds, 0, 0, g_icon, g_icon);
-        VOID(d, j.draw, j.iconCanvas);
-        if (!jex()) a->icon = grab_pixels(j.iconBmp, g_icon, g_icon);
+        if ((*E)->IsInstanceOf(E, d, j.Adaptive)) {
+            /* draw the two square layers ourselves, so no mask is applied;
+             * the visible area is the middle 72 of 108 units */
+            jobject bg = OBJ(d, j.getBg);
+            jex();
+            draw_layer(bg, g_icon / 4);
+            jobject fg = OBJ(d, j.getFg);
+            jex();
+            draw_layer(fg, g_icon / 4);
+        } else {
+            draw_layer(d, 0);
+        }
+        a->icon = grab_pixels(j.iconBmp, g_icon, g_icon);
     }
     jobject lab = OBJ(a->ri, j.loadLabel, j.pm);
     if (!jex() && lab) {
@@ -333,7 +389,7 @@ static void app_info(int i) {
 /* ---------- layout ---------- */
 static float max_scroll(void) {
     int rows = (g_napps + g_cols - 1) / g_cols;
-    float m = (float)(g_padtop + rows * g_rowh + g_padbot - g_H);
+    float m = (float)(g_padtop + rows * g_rowh + g_padbot - (g_H - g_top - g_bot));
     return m > 0 ? m : 0;
 }
 
@@ -357,7 +413,8 @@ static void relayout(int w, int h) {
 }
 
 static int hit(float x, float y) {
-    float cy = y + g_scroll - g_padtop;
+    if (y < g_top || y >= g_H - g_bot) return -1;
+    float cy = y - g_top + g_scroll - g_padtop;
     if (cy < 0 || x < 0 || g_cw <= 0 || g_rowh <= 0) return -1;
     int c = (int)(x / g_cw), r = (int)(cy / g_rowh);
     if (c >= g_cols) return -1;
@@ -407,6 +464,20 @@ static void highlight(const ANativeWindow_Buffer *b, int x, int y, int w, int h,
     }
 }
 
+/* dark vertical gradient over rows [from, to) */
+static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
+    if (from < 0) from = 0;
+    if (to > b->height) to = b->height;
+    for (int y = from; y < to; y++) {
+        uint32_t r = 0x16 - 0x0c * y / b->height;
+        uint32_t g = 0x1b - 0x0e * y / b->height;
+        uint32_t bl = 0x24 - 0x12 * y / b->height;
+        uint32_t c = 0xff000000u | (bl << 16) | (g << 8) | r;
+        uint32_t *d = (uint32_t *)b->bits + (size_t)y * b->stride;
+        for (int x = 0; x < b->width; x++) d[x] = c;
+    }
+}
+
 static void draw_frame(void) {
     ANativeWindow_Buffer b;
     if (ANativeWindow_lock(g_win, &b, NULL) < 0) return;
@@ -414,21 +485,14 @@ static void draw_frame(void) {
     relayout(b.width, b.height);
     clamp_scroll();
 
-    for (int y = 0; y < b.height; y++) {  /* dark vertical gradient */
-        uint32_t r = 0x16 - 0x0c * y / b.height;
-        uint32_t g = 0x1b - 0x0e * y / b.height;
-        uint32_t bl = 0x24 - 0x12 * y / b.height;
-        uint32_t c = 0xff000000u | (bl << 16) | (g << 8) | r;
-        uint32_t *d = (uint32_t *)b.bits + (size_t)y * b.stride;
-        for (int x = 0; x < b.width; x++) d[x] = c;
-    }
+    fill_background(&b, 0, b.height);
 
     int sc = (int)g_scroll;
     int first = (sc - g_padtop) / g_rowh;
     if (first < 0) first = 0;
     int m = (int)(8 * g_density);
     for (int r = first; ; r++) {
-        int ty = g_padtop + r * g_rowh - sc;
+        int ty = g_top + g_padtop + r * g_rowh - sc;
         if (ty >= b.height || r * g_cols >= g_napps) break;
         for (int c = 0; c < g_cols; c++) {
             int i = r * g_cols + c;
@@ -442,6 +506,9 @@ static void draw_frame(void) {
                               ty + m + g_icon + m / 2);
         }
     }
+    /* keep scrolled icons out from under the system bars */
+    fill_background(&b, 0, g_top);
+    fill_background(&b, b.height - g_bot, b.height);
     ANativeWindow_unlockAndPost(g_win);
     g_dirty = 0;
 }
@@ -535,6 +602,26 @@ static void drain_input(void) {
     }
 }
 
+/* How much of our full-window surface sits under the system bars. */
+static void update_insets(int ctop, int cbot) {
+    int top = ctop, bot = (cbot > 0 && g_H > cbot) ? g_H - cbot : 0;
+    if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
+    jobject win = OBJ(g_act->clazz, j.getWindow);
+    jobject decor = (!jex() && win) ? OBJ(win, j.getDecor) : NULL;
+    jobject in = (!jex() && decor) ? OBJ(decor, j.getInsets) : NULL;
+    if (!jex() && in) {
+        int t = (*E)->CallIntMethod(E, in, j.insetTop);
+        int m = (*E)->CallIntMethod(E, in, j.insetBottom);
+        if (t > top) top = t;
+        if (m > bot) bot = m;
+    }
+    jex();
+    (*E)->PopLocalFrame(E, NULL);
+    if (top < 0 || top > g_H / 4) top = 0;
+    if (bot < 0 || bot > g_H / 4) bot = 0;
+    if (top != g_top || bot != g_bot) { g_top = top; g_bot = bot; g_dirty = 1; }
+}
+
 /* One pass: sync with the UI thread, handle input, animate, draw. */
 static void service(void) {
     lock();
@@ -542,6 +629,7 @@ static void service(void) {
     AInputQueue *q = s_q;
     int resumed = s_resumed, redraw = s_redraw, evt = s_resume_evt;
     g_quit = s_quit;
+    int ctop = s_ctop, cbot = s_cbot;
     s_redraw = 0; s_resume_evt = 0;
     unlock();
 
@@ -564,6 +652,8 @@ static void service(void) {
     if (redraw) g_dirty = 1;
     if (g_win) relayout(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
 
+    if (g_win && (g_dirty || redraw)) update_insets(ctop, cbot);
+
     drain_input();
 
     double t = now();
@@ -584,6 +674,18 @@ static void service(void) {
         g_dirty = 1;
     }
     if (g_dirty && g_win && !g_quit) draw_frame();
+}
+
+/* (Re)start the dock; it stops itself if its permissions are missing. */
+static void start_dock(void) {
+    if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
+    jobject it = (*E)->NewObject(E, j.Intent, j.intentNew, STR("app.mrgemstar.appdrawer.DOCK"));
+    OBJ(it, j.setClassName, STR(SELF_PKG), STR(SELF_PKG ".DockService"));
+    jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
+    OBJ(g_act->clazz, mid(Act, "startService",
+                          "(Landroid/content/Intent;)Landroid/content/ComponentName;"), it);
+    jex();
+    (*E)->PopLocalFrame(E, NULL);
 }
 
 static void refresh_apps(void) {
@@ -631,6 +733,7 @@ static void *render_thread(void *arg) {
     while (!g_quit) {
         if (g_check && g_win && g_resumed) {
             g_check = 0;
+            start_dock();
             refresh_apps();
             service();
             continue;
@@ -694,6 +797,10 @@ static void on_destroy(ANativeActivity *a) {
     pthread_join(g_thread, NULL);
 }
 
+static void on_content_rect(ANativeActivity *a, const ARect *r) {
+    (void)a; lock(); s_ctop = r->top; s_cbot = r->bottom; s_redraw = 1; unlock(); wake();
+}
+
 __attribute__((visibility("default")))
 void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size) {
     (void)saved; (void)saved_size;
@@ -704,6 +811,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     g_W = g_H = 0; g_scroll = g_vel = 0; g_touching = 0; g_press = -1;
     s_win = NULL; s_q = NULL;
     s_resumed = s_redraw = s_resume_evt = s_quit = 0;
+    s_ctop = s_cbot = 0; g_top = g_bot = 0;
     atomic_store(&a_win, NULL);
     atomic_store(&a_q, NULL);
     atomic_store(&a_looper, NULL);
@@ -720,6 +828,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     c->onNativeWindowDestroyed = on_win_destroyed;
     c->onInputQueueCreated = on_queue_created;
     c->onInputQueueDestroyed = on_queue_destroyed;
+    c->onContentRectChanged = on_content_rect;
 
     if (pthread_create(&g_thread, NULL, render_thread, NULL) != 0) LOGE("pthread_create failed");
 }
