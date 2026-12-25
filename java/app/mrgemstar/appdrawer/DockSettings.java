@@ -161,10 +161,11 @@ public class DockSettings extends Activity {
                 icon.setBounds(0, 0, dp(40), dp(40));
                 row.setCompoundDrawables(icon, null, null, null);
                 row.setCompoundDrawablePadding(dp(12));
+                row.setTextColor(0xffffffff);
                 return row;
             }
         };
-        dialog.setTitle("Choose an app")
+        AlertDialog shown = dialog.setTitle("Choose an app")
                 .setAdapter(rows, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
                         getSharedPreferences("dock", MODE_PRIVATE).edit().putString("pin",
@@ -172,5 +173,10 @@ public class DockSettings extends Activity {
                         show();
                     }
                 }).show();
+        /* white on black, including the frame around the list */
+        ListView list = shown.getListView();
+        list.setBackgroundColor(0xff000000);
+        list.setCacheColorHint(0xff000000);
+        ((View) list.getParent()).setBackgroundColor(0xff000000);
     }
 }
