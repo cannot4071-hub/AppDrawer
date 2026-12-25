@@ -17,11 +17,9 @@ Install, open it once, then Settings > Apps > Default apps > Home app > App Draw
 (exact menu names differ between phones).
 
 ## Recommendation
-**Uninstall or disable your stock launcher.** Use the smart dock for navigating thru apps. You will need Shizuku or Shizako for it, but it won't use 200 MB DRAM like `com.android.launcher`, I've seen it max to max takes only 50 MB.
+**Uninstall or disable your stock launcher.** Use the smart dock for navigating apps. Shizuku/Shizako is a must to use it, won't use 200 MB DRAM like `com.android.launcher`, I promise it only takes about 50 MB.
 
-## Precautions to be taken in mind
-On Android 10+ the stock launcher often provides
-Recents and gesture navigation, which a normal third-party app cannot replace. (Even with ADB.)
+- Keep in mind, on Android 10 (and above) the stock launcher is responsible for the recents and gesture navigation, another launcher can't replace it.
 
 ## Not included
 Widgets, shortcuts, wallpaper, notification dots, folders, work-profile apps.
