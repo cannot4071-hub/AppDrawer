@@ -49,6 +49,6 @@ KS="$ROOT/signing.keystore"
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass appdrawer -keypass appdrawer \
   -alias appdrawer -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=mrgemstar"
 apksigner sign --ks "$KS" --ks-pass pass:appdrawer --key-pass pass:appdrawer \
-  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc2.apk" "$OUT/aligned.apk"
-apksigner verify "$OUT/appdrawer-1.0.0.0-rc2.apk"
-echo "Built $OUT/appdrawer-1.0.0.0-rc2.apk"
+  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc3.apk" "$OUT/aligned.apk"
+apksigner verify "$OUT/appdrawer-1.0.0.0-rc3.apk"
+echo "Built $OUT/appdrawer-1.0.0.0-rc3.apk"

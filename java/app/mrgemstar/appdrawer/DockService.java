@@ -1,10 +1,11 @@
 package app.mrgemstar.appdrawer;
 
 import android.app.*;
-import android.app.usage.*;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
@@ -12,14 +13,28 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
+import java.io.*;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.regex.*;
 
-/** Right-edge handle that opens a one-column list of recently used apps. */
+/** Right-edge handle that opens a one-column list of apps still running in the background (needs root). */
 public class DockService extends Service {
     private WindowManager wm;
-    private View handle, panel;
+    private View handle;
+    private Panel panel;
+    private LinearLayout list;
+    private WindowManager.LayoutParams handleAt;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Map<String, Long> closed = new HashMap<String, Long>();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Map<String, App> cache = new HashMap<String, App>();   /* worker thread only */
+    private List<App> running = new ArrayList<App>();                     /* UI thread only */
+    private String note = "Loading\u2026";
+
+    private static class App {
+        String pkg, name;
+        Drawable icon;
+    }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -34,12 +49,14 @@ public class DockService extends Service {
         if (wm == null) {
             wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             addHandle();
+            refresh();
         }
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
-        closePanel();
+        removePanel();
+        worker.shutdown();
         if (handle != null) wm.removeView(handle);
         super.onDestroy();
     }
@@ -62,27 +79,108 @@ public class DockService extends Service {
     }
 
     private void addHandle() {
-        FrameLayout touch = new FrameLayout(this);
+        final FrameLayout touch = new FrameLayout(this) {
+            @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                super.onLayout(changed, l, t, r, b);
+                if (Build.VERSION.SDK_INT >= 29)   /* don't let the back gesture eat the swipe */
+                    setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, r - l, b - t)));
+            }
+        };
         View bar = new View(this);
         bar.setBackground(box(0x99ffffff, dp(3)));
         touch.addView(bar, new FrameLayout.LayoutParams(dp(5), dp(80), Gravity.RIGHT));
         touch.setOnTouchListener(new View.OnTouchListener() {
-            float x0;
+            float x0, y0;
+            int startY, mode;          /* 0 undecided, 1 pulling the panel, 2 moving the handle */
             public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) x0 = e.getRawX();
-                if (e.getAction() == MotionEvent.ACTION_MOVE && x0 - e.getRawX() > dp(24)) openPanel();
+                float dx = x0 - e.getRawX(), dy = e.getRawY() - y0;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        x0 = e.getRawX(); y0 = e.getRawY(); startY = handleAt.y; mode = 0;
+                        refresh();
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        if (mode == 0 && (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(10))) {
+                            mode = dx > Math.abs(dy) ? 1 : 2;
+                            if (mode == 1) showPanel();
+                        }
+                        if (mode == 1) slide(dp(84) - dx);
+                        if (mode == 2) {
+                            handleAt.y = startY + (int) dy;
+                            wm.updateViewLayout(handle, handleAt);
+                        }
+                        break;
+                    case MotionEvent.ACTION_UP:
+                        if (mode == 1) settle(dx > dp(30));
+                        else if (mode == 0) { showPanel(); settle(true); }   /* plain tap */
+                        break;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (mode == 1) settle(false);
+                        break;
+                }
                 return true;
             }
         });
         handle = touch;
-        wm.addView(handle, params(dp(20), dp(80), 0));
+        handleAt = params(dp(28), dp(80), 0);
+        wm.addView(handle, handleAt);
     }
 
-    private void closePanel() {
+    private void slide(float x) {
+        if (panel != null) panel.body.setTranslationX(Math.max(0, Math.min(dp(84), x)));
+    }
+
+    private void settle(final boolean open) {
+        if (panel == null) return;
+        final Panel p = panel;
+        p.body.animate().translationX(open ? 0 : dp(84)).setDuration(160)
+                .withEndAction(new Runnable() {
+                    public void run() { if (!open && panel == p) removePanel(); }
+                }).start();
+    }
+
+    private void closePanel() { settle(false); }
+
+    private void removePanel() {
         if (panel == null) return;
         wm.removeView(panel);
         panel = null;
-        if (handle != null) handle.setVisibility(View.VISIBLE);
+        list = null;
+        if (handle != null) handle.setAlpha(1f);
+    }
+
+    /* The window stays put; its content slides, and can be swiped back out. */
+    private class Panel extends FrameLayout {
+        final LinearLayout body;
+        float x0, y0;
+
+        Panel() {
+            super(DockService.this);
+            body = new LinearLayout(DockService.this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setBackground(box(0xee161b24, dp(16)));
+            addView(body, new FrameLayout.LayoutParams(-1, -1));
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent e) {
+            if (e.getAction() == MotionEvent.ACTION_OUTSIDE) { closePanel(); return true; }
+            return super.dispatchTouchEvent(e);
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) { x0 = e.getRawX(); y0 = e.getRawY(); }
+            float dx = e.getRawX() - x0;
+            return e.getAction() == MotionEvent.ACTION_MOVE && dx > dp(12)
+                    && dx > Math.abs(e.getRawY() - y0);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            float dx = e.getRawX() - x0;
+            if (e.getAction() == MotionEvent.ACTION_DOWN) { x0 = e.getRawX(); y0 = e.getRawY(); }
+            else if (e.getAction() == MotionEvent.ACTION_MOVE) slide(dx);
+            else settle(dx < dp(30));
+            return true;
+        }
     }
 
     private TextView label(String s, int size) {
@@ -97,17 +195,9 @@ public class DockService extends Service {
         return t;
     }
 
-    private void openPanel() {
-        if (panel != null) return;
-        LinearLayout root = new LinearLayout(this) {
-            @Override public boolean dispatchTouchEvent(MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_OUTSIDE) { closePanel(); return true; }
-                return super.dispatchTouchEvent(e);
-            }
-        };
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(box(0xee161b24, dp(16)));
-
+    private void showPanel() {
+        if (panel != null) removePanel();
+        panel = new Panel();
         TextView home = label("\u2302", 28);          /* leave the app, go to the launcher */
         home.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -116,68 +206,118 @@ public class DockService extends Service {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             }
         });
-        root.addView(home);
-
-        LinearLayout list = new LinearLayout(this);
+        panel.body.addView(home);
+        list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        for (String pkg : recentApps()) addApp(list, pkg);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
-        root.addView(scroll);
-
-        panel = root;
-        handle.setVisibility(View.GONE);
+        panel.body.addView(scroll);
+        fill();
+        panel.body.setTranslationX(dp(84));
+        handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
         int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.75f);
         wm.addView(panel, params(dp(84), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
     }
 
-    private List<String> recentApps() {
-        UsageStatsManager um = (UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
-        long now = System.currentTimeMillis();
-        UsageEvents events = um.queryEvents(now - 24L * 3600 * 1000, now);
-        final Map<String, Long> last = new HashMap<String, Long>();
-        UsageEvents.Event e = new UsageEvents.Event();
-        while (events.getNextEvent(e))
-            if (e.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED)
-                last.put(e.getPackageName(), e.getTimeStamp());
+    private void fill() {
+        if (list == null) return;
+        list.removeAllViews();
+        if (running.isEmpty()) list.addView(label(note, 11));
+        for (App a : running) addApp(a);
+    }
 
-        Set<String> skip = new HashSet<String>();
-        skip.add(getPackageName());
-        skip.add("com.android.systemui");   // launchers have no launch intent, so drop out below
-
+    private static List<String> root(String command) throws Exception {
+        java.lang.Process p = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
         List<String> out = new ArrayList<String>();
-        for (Map.Entry<String, Long> a : last.entrySet()) {
-            Long shut = closed.get(a.getKey());
-            if (!skip.contains(a.getKey()) && (shut == null || a.getValue() > shut)
-                    && getPackageManager().getLaunchIntentForPackage(a.getKey()) != null)
-                out.add(a.getKey());
-        }
-        Collections.sort(out, new Comparator<String>() {
-            public int compare(String a, String b) { return last.get(b).compareTo(last.get(a)); }
-        });
+        BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+        for (String line; (line = r.readLine()) != null; ) out.add(line);
+        if (p.waitFor() != 0) throw new Exception("su failed");
         return out;
     }
 
-    private void addApp(final LinearLayout list, final String pkg) {
-        PackageManager pm = getPackageManager();
+    /** Packages that are in the system's Recents list AND still have a live process. */
+    private Set<String> backgroundApps() throws Exception {
+        Set<String> alive = new HashSet<String>();
+        for (String line : root("ps -A -o NAME")) alive.add(line.trim().split(":")[0]);
+
+        Pattern start = Pattern.compile("\\* Recent #\\d+:.*");
+        Pattern affinity = Pattern.compile("\\b[AI]=(?:\\d+:)?([A-Za-z0-9_.]+)");
+        Pattern component = Pattern.compile("(?:realActivity|mActivityComponent|cmp)=\\{?([A-Za-z0-9_.]+)/");
+        List<String> tasks = new ArrayList<String>();
+        String found = null;
+        boolean exact = false;
+        for (String line : root("dumpsys activity recents")) {
+            if (start.matcher(line.trim()).matches()) {
+                if (found != null) tasks.add(found);
+                Matcher m = affinity.matcher(line);
+                found = m.find() ? m.group(1) : null;
+                exact = false;
+            } else if (!exact) {
+                Matcher m = component.matcher(line);
+                if (m.find()) { found = m.group(1); exact = true; }
+            }
+        }
+        if (found != null) tasks.add(found);
+
+        Set<String> out = new LinkedHashSet<String>();
+        for (String pkg : tasks)
+            if (alive.contains(pkg) && !pkg.equals(getPackageName())
+                    && !pkg.equals("com.android.systemui")) out.add(pkg);
+        return out;
+    }
+
+    private void refresh() {
+        worker.execute(new Runnable() {
+            public void run() {
+                final List<App> apps = new ArrayList<App>();
+                String problem = "Nothing running";
+                PackageManager pm = getPackageManager();
+                try {
+                    for (String pkg : backgroundApps()) {
+                        App a = cache.get(pkg);
+                        if (a == null) {
+                            if (pm.getLaunchIntentForPackage(pkg) == null) continue;
+                            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+                            a = new App();
+                            a.pkg = pkg;
+                            a.name = pm.getApplicationLabel(info).toString();
+                            a.icon = pm.getApplicationIcon(info);
+                            cache.put(pkg, a);
+                        }
+                        apps.add(a);
+                    }
+                } catch (Exception e) {
+                    problem = "Grant root in KernelSU";
+                }
+                final String message = problem;
+                ui.post(new Runnable() {
+                    public void run() {
+                        boolean same = apps.equals(running) && message.equals(note);
+                        running = apps;
+                        note = message;
+                        if (!same) fill();
+                    }
+                });
+            }
+        });
+    }
+
+    private void addApp(final App app) {
+        final String pkg = app.pkg;
         final LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setPadding(0, dp(8), 0, 0);
-        try {
-            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
-            ImageView icon = new ImageView(this);
-            icon.setImageDrawable(pm.getApplicationIcon(info));
-            item.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            item.addView(label(pm.getApplicationLabel(info).toString(), 11));
-        } catch (PackageManager.NameNotFoundException gone) {
-            return;
-        }
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(app.icon);
+        item.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        item.addView(label(app.name, 11));
         final Runnable close = new Runnable() {
             public void run() {
                 item.setPressed(false);
                 item.setTag("held");
-                forceStop(pkg, list, item);
+                item.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                forceStop(app);
             }
         };
         item.setOnTouchListener(new View.OnTouchListener() {
@@ -187,10 +327,11 @@ public class DockService extends Service {
                 if (a == MotionEvent.ACTION_DOWN) {
                     y0 = e.getRawY();
                     v.setTag(null);
-                    v.setAlpha(0.6f);
+                    v.animate().alpha(0.2f).setDuration(2000).start();   /* fades while held */
                     ui.postDelayed(close, 2000);
                 } else if (a != MotionEvent.ACTION_MOVE || Math.abs(e.getRawY() - y0) > dp(10)) {
                     ui.removeCallbacks(close);
+                    v.animate().cancel();
                     v.setAlpha(1f);
                     if (a == MotionEvent.ACTION_UP && v.getTag() == null
                             && Math.abs(e.getRawY() - y0) <= dp(10)) {
@@ -205,30 +346,27 @@ public class DockService extends Service {
         list.addView(item);
     }
 
-    /** Only root may stop another app. Without it, show App info so the user can. */
-    private void forceStop(final String pkg, final LinearLayout list, final View item) {
-        new Thread() {
+    private void forceStop(final App app) {
+        worker.execute(new Runnable() {
             public void run() {
-                boolean ok = false;
+                boolean ok = true;
                 try {
-                    ok = new ProcessBuilder("su", "-c", "am force-stop " + pkg).start().waitFor() == 0;
-                } catch (Exception noRoot) { }
+                    root("am force-stop " + app.pkg);
+                } catch (Exception e) {
+                    ok = false;
+                }
                 final boolean done = ok;
                 ui.post(new Runnable() {
                     public void run() {
                         if (done) {
-                            closed.put(pkg, System.currentTimeMillis());
-                            list.removeView(item);
-                        } else {
-                            closePanel();
-                            Toast.makeText(DockService.this, "No root access: use Force stop here",
-                                    Toast.LENGTH_LONG).show();
-                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            running.remove(app);
+                            fill();
                         }
+                        Toast.makeText(DockService.this, done ? "Closed " + app.name
+                                : "Could not close: grant root in KernelSU", Toast.LENGTH_SHORT).show();
                     }
                 });
             }
-        }.start();
+        });
     }
 }

@@ -18,7 +18,6 @@ if grep -q "$PKG" test-output/crash.txt; then
   echo "App crashed:"; cat test-output/crash.txt; exit 1
 fi
 adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow
-adb shell appops set "$PKG" GET_USAGE_STATS allow
 adb shell am start -W -n "$PKG/.DockIcon"
 sleep 5
 adb shell dumpsys activity services "$PKG" | grep -q DockService || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
