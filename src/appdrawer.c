@@ -1,0 +1,725 @@
+/*
+ * App Drawer - a tiny Android home screen that is only an app grid.
+ * Pure C: NativeActivity + JNI calls into the framework, software rendering.
+ *
+ *   tap         open app
+ *   long press  open the system "App info" page (uninstall, etc.)
+ *   back        jump to the top
+ */
+#include <jni.h>
+#include <android/native_activity.h>
+#include <android/native_window.h>
+#include <android/looper.h>
+#include <android/input.h>
+#include <android/bitmap.h>
+#include <android/log.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#include <math.h>
+
+#define SELF_PKG "app.mrgemstar.appdrawer"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
+
+typedef struct {
+    char *pkg, *cls, *label;
+    jobject ri;               /* global ref to ResolveInfo */
+    uint32_t *icon, *text;    /* premultiplied RGBA pixels */
+    int tried;
+} App;
+
+/* ---------- state owned by the render thread ---------- */
+static ANativeActivity *g_act;
+static JNIEnv *E;
+static ALooper *g_lp;
+static ANativeWindow *g_win;
+static AInputQueue *g_q;
+static int g_resumed, g_quit, g_dirty, g_check = 1;
+
+static App *g_apps;
+static int g_napps;
+static uint64_t g_sig;
+
+static float g_density = 2.75f, g_textscale = 2.75f;
+static int g_icon, g_tw, g_th;                 /* icon size, label bitmap size */
+static int g_W, g_H, g_cols = 4, g_cw, g_rowh, g_padtop, g_padbot;
+
+static float g_scroll, g_vel;
+static int g_touching, g_dragging, g_longfired, g_caught, g_press = -1;
+static float g_x0, g_y0, g_scroll0;
+static double g_tdown, g_tlast;
+#define NSAMP 8
+static struct { double t; float y; } g_samp[NSAMP];
+static int g_nsamp;
+
+/* ---------- state shared with the UI thread ---------- */
+static atomic_flag s_lock = ATOMIC_FLAG_INIT;
+static ANativeWindow *s_win;
+static AInputQueue *s_q;
+static int s_resumed, s_redraw, s_resume_evt, s_quit;
+static _Atomic(ANativeWindow *) a_win;   /* what the render thread is using */
+static _Atomic(AInputQueue *) a_q;
+static _Atomic(ALooper *) a_looper;
+static pthread_t g_thread;
+
+static void lock(void)   { while (atomic_flag_test_and_set_explicit(&s_lock, memory_order_acquire)) usleep(50); }
+static void unlock(void) { atomic_flag_clear_explicit(&s_lock, memory_order_release); }
+
+static double now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* ---------- JNI ---------- */
+static struct {
+    jmethodID getPM, getRes, startActivity;
+    jclass Intent, Uri, TextUtils;
+    jmethodID intentNew, addCategory, setClassName, addFlags, setData, uriParse;
+    jmethodID queryActivities, listSize, listGet;
+    jmethodID loadLabel, loadIcon, toString;
+    jfieldID activityInfo, packageName, name;
+    jmethodID erase, setBounds, draw, ellipsize, drawText;
+    jobject pm, iconBmp, iconCanvas, textBmp, textCanvas, paint, truncEnd;
+} j;
+
+#define OBJ(o, ...)  (*E)->CallObjectMethod(E, (o), __VA_ARGS__)
+#define VOID(o, ...) (*E)->CallVoidMethod(E, (o), __VA_ARGS__)
+#define STR(s)       (*E)->NewStringUTF(E, (s))
+
+static int jex(void) {
+    if (!(*E)->ExceptionCheck(E)) return 0;
+    (*E)->ExceptionDescribe(E);
+    (*E)->ExceptionClear(E);
+    return 1;
+}
+static jclass cls(const char *n) { return (*E)->FindClass(E, n); }
+static jclass gcls(const char *n) { return (*E)->NewGlobalRef(E, cls(n)); }
+static jmethodID mid(jclass c, const char *n, const char *s) { return (*E)->GetMethodID(E, c, n, s); }
+static jmethodID smid(jclass c, const char *n, const char *s) { return (*E)->GetStaticMethodID(E, c, n, s); }
+static jobject global(jobject o) { return (*E)->NewGlobalRef(E, o); }
+static jobject static_obj(const char *c, const char *field, const char *sig) {
+    jclass k = cls(c);
+    return (*E)->GetStaticObjectField(E, k, (*E)->GetStaticFieldID(E, k, field, sig));
+}
+
+static char *dup_jstr(jstring s) {
+    if (!s) return strdup("");
+    const char *u = (*E)->GetStringUTFChars(E, s, NULL);
+    char *r = strdup(u ? u : "");
+    if (u) (*E)->ReleaseStringUTFChars(E, s, u);
+    return r;
+}
+
+static void init_jni(void) {
+    jobject act = g_act->clazz;
+    jclass Act = (*E)->GetObjectClass(E, act);
+    j.getPM = mid(Act, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+    j.getRes = mid(Act, "getResources", "()Landroid/content/res/Resources;");
+    j.startActivity = mid(Act, "startActivity", "(Landroid/content/Intent;)V");
+    j.pm = global(OBJ(act, j.getPM));
+
+    jobject res = OBJ(act, j.getRes);
+    jobject dm = OBJ(res, mid(cls("android/content/res/Resources"), "getDisplayMetrics",
+                              "()Landroid/util/DisplayMetrics;"));
+    jclass DM = cls("android/util/DisplayMetrics");
+    g_density = (*E)->GetFloatField(E, dm, (*E)->GetFieldID(E, DM, "density", "F"));
+    g_textscale = (*E)->GetFloatField(E, dm, (*E)->GetFieldID(E, DM, "scaledDensity", "F"));
+    if (g_density < 0.5f) g_density = 2.75f;
+    if (g_textscale < 0.5f) g_textscale = g_density;
+    if (g_textscale > g_density * 1.3f) g_textscale = g_density * 1.3f;
+    g_icon = (int)(56 * g_density + 0.5f);
+    g_tw = (int)(92 * g_density);
+    g_th = (int)(22 * g_density);
+
+    j.Intent = gcls("android/content/Intent");
+    j.intentNew = mid(j.Intent, "<init>", "(Ljava/lang/String;)V");
+    j.addCategory = mid(j.Intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;");
+    j.setClassName = mid(j.Intent, "setClassName",
+                         "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+    j.addFlags = mid(j.Intent, "addFlags", "(I)Landroid/content/Intent;");
+    j.setData = mid(j.Intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;");
+    j.Uri = gcls("android/net/Uri");
+    j.uriParse = smid(j.Uri, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+
+    j.queryActivities = mid(cls("android/content/pm/PackageManager"), "queryIntentActivities",
+                            "(Landroid/content/Intent;I)Ljava/util/List;");
+    jclass List = cls("java/util/List");
+    j.listSize = mid(List, "size", "()I");
+    j.listGet = mid(List, "get", "(I)Ljava/lang/Object;");
+
+    jclass RI = cls("android/content/pm/ResolveInfo");
+    j.loadLabel = mid(RI, "loadLabel", "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;");
+    j.loadIcon = mid(RI, "loadIcon",
+                     "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;");
+    j.activityInfo = (*E)->GetFieldID(E, RI, "activityInfo", "Landroid/content/pm/ActivityInfo;");
+    jclass AI = cls("android/content/pm/ActivityInfo");
+    j.packageName = (*E)->GetFieldID(E, AI, "packageName", "Ljava/lang/String;");
+    j.name = (*E)->GetFieldID(E, AI, "name", "Ljava/lang/String;");
+    j.toString = mid(cls("java/lang/CharSequence"), "toString", "()Ljava/lang/String;");
+
+    jclass Bitmap = cls("android/graphics/Bitmap");
+    jobject argb = static_obj("android/graphics/Bitmap$Config", "ARGB_8888",
+                              "Landroid/graphics/Bitmap$Config;");
+    jmethodID create = smid(Bitmap, "createBitmap",
+                            "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+    j.erase = mid(Bitmap, "eraseColor", "(I)V");
+    j.iconBmp = global((*E)->CallStaticObjectMethod(E, Bitmap, create, g_icon, g_icon, argb));
+    j.textBmp = global((*E)->CallStaticObjectMethod(E, Bitmap, create, g_tw, g_th, argb));
+
+    jclass Canvas = cls("android/graphics/Canvas");
+    jmethodID canvasNew = mid(Canvas, "<init>", "(Landroid/graphics/Bitmap;)V");
+    j.iconCanvas = global((*E)->NewObject(E, Canvas, canvasNew, j.iconBmp));
+    j.textCanvas = global((*E)->NewObject(E, Canvas, canvasNew, j.textBmp));
+    j.drawText = mid(Canvas, "drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V");
+
+    jclass Drawable = cls("android/graphics/drawable/Drawable");
+    j.setBounds = mid(Drawable, "setBounds", "(IIII)V");
+    j.draw = mid(Drawable, "draw", "(Landroid/graphics/Canvas;)V");
+
+    jclass TextPaint = cls("android/text/TextPaint");
+    j.paint = global((*E)->NewObject(E, TextPaint, mid(TextPaint, "<init>", "(I)V"), 1 /* ANTI_ALIAS */));
+    VOID(j.paint, mid(TextPaint, "setColor", "(I)V"), (jint)-1);
+    VOID(j.paint, mid(TextPaint, "setTextSize", "(F)V"), (double)(12.0f * g_textscale));
+    VOID(j.paint, mid(TextPaint, "setTextAlign", "(Landroid/graphics/Paint$Align;)V"),
+         static_obj("android/graphics/Paint$Align", "CENTER", "Landroid/graphics/Paint$Align;"));
+    j.TextUtils = gcls("android/text/TextUtils");
+    j.ellipsize = smid(j.TextUtils, "ellipsize",
+        "(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLandroid/text/TextUtils$TruncateAt;)"
+        "Ljava/lang/CharSequence;");
+    j.truncEnd = global(static_obj("android/text/TextUtils$TruncateAt", "END",
+                                   "Landroid/text/TextUtils$TruncateAt;"));
+    jex();
+}
+
+/* ---------- app list ---------- */
+static void free_apps(App *a, int n) {
+    for (int i = 0; i < n; i++) {
+        free(a[i].pkg); free(a[i].cls); free(a[i].label);
+        free(a[i].icon); free(a[i].text);
+        if (a[i].ri) (*E)->DeleteGlobalRef(E, a[i].ri);
+    }
+    free(a);
+}
+
+static int by_label(const void *x, const void *y) {
+    const App *a = x, *b = y;
+    int r = strcasecmp(a->label, b->label);
+    if (!r) r = strcmp(a->pkg, b->pkg);
+    if (!r) r = strcmp(a->cls, b->cls);
+    return r;
+}
+
+/* Returns NULL only if the query itself failed. */
+static App *query_apps(int *out_n) {
+    *out_n = 0;
+    if ((*E)->PushLocalFrame(E, 32)) { jex(); return NULL; }
+    jobject intent = (*E)->NewObject(E, j.Intent, j.intentNew, STR("android.intent.action.MAIN"));
+    OBJ(intent, j.addCategory, STR("android.intent.category.LAUNCHER"));
+    jobject list = OBJ(j.pm, j.queryActivities, intent, (jint)0);
+    if (jex() || !list) { (*E)->PopLocalFrame(E, NULL); return NULL; }
+
+    int total = (*E)->CallIntMethod(E, list, j.listSize);
+    App *a = calloc(total > 0 ? total : 1, sizeof(App));
+    int n = 0;
+    for (int i = 0; a && i < total; i++) {
+        if ((*E)->PushLocalFrame(E, 32)) { jex(); break; }
+        jobject ri = OBJ(list, j.listGet, (jint)i);
+        jobject ai = ri ? (*E)->GetObjectField(E, ri, j.activityInfo) : NULL;
+        if (ai) {
+            char *pkg = dup_jstr((*E)->GetObjectField(E, ai, j.packageName));
+            if (strcmp(pkg, SELF_PKG)) {
+                jobject lab = OBJ(ri, j.loadLabel, j.pm);
+                jstring labs = (!jex() && lab) ? OBJ(lab, j.toString) : NULL;
+                a[n].pkg = pkg;
+                a[n].cls = dup_jstr((*E)->GetObjectField(E, ai, j.name));
+                a[n].label = dup_jstr(labs);
+                a[n].ri = global(ri);
+                n++;
+            } else {
+                free(pkg);
+            }
+        }
+        jex();
+        (*E)->PopLocalFrame(E, NULL);
+    }
+    (*E)->PopLocalFrame(E, NULL);
+    if (a) qsort(a, n, sizeof(App), by_label);
+    *out_n = n;
+    return a;
+}
+
+static uint64_t hash_str(uint64_t h, const char *s) {
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+    return (h ^ 0xff) * 1099511628211ULL;
+}
+
+static uint32_t *grab_pixels(jobject bmp, int w, int h) {
+    AndroidBitmapInfo info;
+    void *src;
+    if (AndroidBitmap_getInfo(E, bmp, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return NULL;
+    if (AndroidBitmap_lockPixels(E, bmp, &src) != ANDROID_BITMAP_RESULT_SUCCESS) return NULL;
+    uint32_t *out = malloc((size_t)w * h * 4);
+    if (out)
+        for (int y = 0; y < h; y++)
+            memcpy(out + (size_t)y * w, (char *)src + (size_t)y * info.stride, (size_t)w * 4);
+    AndroidBitmap_unlockPixels(E, bmp);
+    return out;
+}
+
+static void render_app(App *a) {
+    a->tried = 1;
+    if ((*E)->PushLocalFrame(E, 32)) { jex(); return; }
+    jobject d = OBJ(a->ri, j.loadIcon, j.pm);
+    if (!jex() && d) {
+        VOID(j.iconBmp, j.erase, (jint)0);
+        VOID(d, j.setBounds, 0, 0, g_icon, g_icon);
+        VOID(d, j.draw, j.iconCanvas);
+        if (!jex()) a->icon = grab_pixels(j.iconBmp, g_icon, g_icon);
+    }
+    jobject lab = OBJ(a->ri, j.loadLabel, j.pm);
+    if (!jex() && lab) {
+        jobject cut = (*E)->CallStaticObjectMethod(E, j.TextUtils, j.ellipsize, lab, j.paint,
+                                                   (double)(g_tw - 4 * g_density), j.truncEnd);
+        if (!jex() && cut) {
+            jstring s = OBJ(cut, j.toString);
+            VOID(j.textBmp, j.erase, (jint)0);
+            VOID(j.textCanvas, j.drawText, s, (double)(g_tw / 2.0f),
+                 (double)(g_th / 2.0f + 12.0f * g_textscale * 0.35f), j.paint);
+            if (!jex()) a->text = grab_pixels(j.textBmp, g_tw, g_th);
+        }
+    }
+    (*E)->PopLocalFrame(E, NULL);
+}
+
+/* ---------- actions ---------- */
+static void start_intent(jobject it) {
+    OBJ(it, j.addFlags, (jint)0x10200000); /* NEW_TASK | RESET_TASK_IF_NEEDED */
+    VOID(g_act->clazz, j.startActivity, it);
+}
+
+static void launch(int i) {
+    if ((*E)->PushLocalFrame(E, 16)) { jex(); return; }
+    jobject it = (*E)->NewObject(E, j.Intent, j.intentNew, STR("android.intent.action.MAIN"));
+    OBJ(it, j.addCategory, STR("android.intent.category.LAUNCHER"));
+    OBJ(it, j.setClassName, STR(g_apps[i].pkg), STR(g_apps[i].cls));
+    start_intent(it);
+    if (jex()) g_check = 1;
+    (*E)->PopLocalFrame(E, NULL);
+}
+
+static void app_info(int i) {
+    if ((*E)->PushLocalFrame(E, 16)) { jex(); return; }
+    size_t len = strlen(g_apps[i].pkg);
+    char *u = malloc(len + 9);
+    if (u) {
+        memcpy(u, "package:", 8);
+        memcpy(u + 8, g_apps[i].pkg, len + 1);
+        jobject it = (*E)->NewObject(E, j.Intent, j.intentNew,
+                                     STR("android.settings.APPLICATION_DETAILS_SETTINGS"));
+        OBJ(it, j.setData, (*E)->CallStaticObjectMethod(E, j.Uri, j.uriParse, STR(u)));
+        start_intent(it);
+        free(u);
+    }
+    jex();
+    (*E)->PopLocalFrame(E, NULL);
+}
+
+/* ---------- layout ---------- */
+static float max_scroll(void) {
+    int rows = (g_napps + g_cols - 1) / g_cols;
+    float m = (float)(g_padtop + rows * g_rowh + g_padbot - g_H);
+    return m > 0 ? m : 0;
+}
+
+static void clamp_scroll(void) {
+    float m = max_scroll();
+    if (g_scroll > m) { g_scroll = m; g_vel = 0; }
+    if (g_scroll < 0) { g_scroll = 0; g_vel = 0; }
+}
+
+static void relayout(int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    if (w != g_W || h != g_H) g_dirty = 1;
+    g_W = w; g_H = h;
+    g_cols = (int)(w / (96 * g_density));
+    if (g_cols < 3) g_cols = 3;
+    if (g_cols > 8) g_cols = 8;
+    g_cw = w / g_cols;
+    g_rowh = (int)(104 * g_density);
+    g_padtop = (int)(12 * g_density);
+    g_padbot = (int)(24 * g_density);
+}
+
+static int hit(float x, float y) {
+    float cy = y + g_scroll - g_padtop;
+    if (cy < 0 || x < 0 || g_cw <= 0 || g_rowh <= 0) return -1;
+    int c = (int)(x / g_cw), r = (int)(cy / g_rowh);
+    if (c >= g_cols) return -1;
+    int i = r * g_cols + c;
+    return i < g_napps ? i : -1;
+}
+
+/* ---------- drawing ---------- */
+static inline uint32_t over(uint32_t s, uint32_t d) {
+    uint32_t a = s >> 24;
+    if (a == 255) return s;
+    if (a == 0) return d;
+    uint32_t ia = 255 - a, out = 0xff000000u;
+    for (int sh = 0; sh < 24; sh += 8) {
+        uint32_t t = ((d >> sh) & 255) * ia + 128;
+        uint32_t c = ((s >> sh) & 255) + ((t + (t >> 8)) >> 8);
+        out |= (c > 255 ? 255 : c) << sh;
+    }
+    return out;
+}
+
+static void blit(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int sh, int x, int y) {
+    int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
+    int x1 = x + sw > b->width ? b->width - x : sw;
+    int y1 = y + sh > b->height ? b->height - y : sh;
+    for (int r = y0; r < y1; r++) {
+        uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
+        const uint32_t *s = src + (size_t)r * sw;
+        for (int c = x0; c < x1; c++) d[c] = over(s[c], d[c]);
+    }
+}
+
+/* translucent white rounded rectangle: touch feedback */
+static void highlight(const ANativeWindow_Buffer *b, int x, int y, int w, int h, int rad) {
+    for (int r = 0; r < h; r++) {
+        int py = y + r;
+        if (py < 0 || py >= b->height) continue;
+        int dy = r < rad ? rad - r : (r >= h - rad ? r - (h - rad - 1) : 0);
+        for (int c = 0; c < w; c++) {
+            int px = x + c;
+            if (px < 0 || px >= b->width) continue;
+            int dx = c < rad ? rad - c : (c >= w - rad ? c - (w - rad - 1) : 0);
+            if (dx * dx + dy * dy > rad * rad) continue;
+            uint32_t *d = (uint32_t *)b->bits + (size_t)py * b->stride + px;
+            *d = over(0x1e1e1e1eu, *d);
+        }
+    }
+}
+
+static void draw_frame(void) {
+    ANativeWindow_Buffer b;
+    if (ANativeWindow_lock(g_win, &b, NULL) < 0) return;
+    if (b.format != 1 && b.format != 2) { ANativeWindow_unlockAndPost(g_win); return; }
+    relayout(b.width, b.height);
+    clamp_scroll();
+
+    for (int y = 0; y < b.height; y++) {  /* dark vertical gradient */
+        uint32_t r = 0x16 - 0x0c * y / b.height;
+        uint32_t g = 0x1b - 0x0e * y / b.height;
+        uint32_t bl = 0x24 - 0x12 * y / b.height;
+        uint32_t c = 0xff000000u | (bl << 16) | (g << 8) | r;
+        uint32_t *d = (uint32_t *)b.bits + (size_t)y * b.stride;
+        for (int x = 0; x < b.width; x++) d[x] = c;
+    }
+
+    int sc = (int)g_scroll;
+    int first = (sc - g_padtop) / g_rowh;
+    if (first < 0) first = 0;
+    int m = (int)(8 * g_density);
+    for (int r = first; ; r++) {
+        int ty = g_padtop + r * g_rowh - sc;
+        if (ty >= b.height || r * g_cols >= g_napps) break;
+        for (int c = 0; c < g_cols; c++) {
+            int i = r * g_cols + c;
+            if (i >= g_napps) break;
+            int tx = c * g_cw + (b.width - g_cw * g_cols) / 2;
+            App *a = &g_apps[i];
+            if (i == g_press)
+                highlight(&b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
+            if (a->icon) blit(&b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
+            if (a->text) blit(&b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
+                              ty + m + g_icon + m / 2);
+        }
+    }
+    ANativeWindow_unlockAndPost(g_win);
+    g_dirty = 0;
+}
+
+/* ---------- input ---------- */
+static void add_sample(double t, float y) {
+    if (g_nsamp == NSAMP) {
+        memcpy(g_samp, g_samp + 1, sizeof(g_samp[0]) * (NSAMP - 1));
+        g_nsamp--;
+    }
+    g_samp[g_nsamp].t = t;
+    g_samp[g_nsamp].y = y;
+    g_nsamp++;
+}
+
+static float fling_velocity(double tup) {
+    if (g_nsamp < 2) return 0;
+    int last = g_nsamp - 1, old = last;
+    if (tup - g_samp[last].t > 0.08) return 0;
+    while (old > 0 && g_samp[last].t - g_samp[old - 1].t <= 0.1) old--;
+    double dt = g_samp[last].t - g_samp[old].t;
+    if (dt < 0.005) return 0;
+    float v = (float)(-(g_samp[last].y - g_samp[old].y) / dt);
+    float lim = 4500 * g_density;
+    return v > lim ? lim : (v < -lim ? -lim : v);
+}
+
+static void on_motion(AInputEvent *ev) {
+    int action = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
+    float x = AMotionEvent_getX(ev, 0), y = AMotionEvent_getY(ev, 0);
+    double t = (double)AMotionEvent_getEventTime(ev) * 1e-9;
+    float slop = 8 * g_density;
+
+    switch (action) {
+    case AMOTION_EVENT_ACTION_DOWN:
+        g_caught = g_vel > 80 || g_vel < -80;   /* touch only stops a fling */
+        g_vel = 0;
+        g_touching = 1; g_dragging = 0; g_longfired = 0;
+        g_x0 = x; g_y0 = y; g_scroll0 = g_scroll; g_tdown = now();
+        g_nsamp = 0; add_sample(t, y);
+        g_press = g_caught ? -1 : hit(x, y);
+        g_dirty = 1;
+        break;
+    case AMOTION_EVENT_ACTION_MOVE:
+        if (!g_touching) break;
+        add_sample(t, y);
+        if (!g_dragging && (y - g_y0 > slop || g_y0 - y > slop || x - g_x0 > slop || g_x0 - x > slop)) {
+            g_dragging = 1; g_press = -1; g_y0 = y; g_scroll0 = g_scroll; g_dirty = 1;
+        }
+        if (g_dragging) {
+            g_scroll = g_scroll0 - (y - g_y0);
+            clamp_scroll();
+            g_dirty = 1;
+        }
+        break;
+    case AMOTION_EVENT_ACTION_UP:
+        if (!g_touching) break;
+        g_touching = 0;
+        if (g_dragging) {
+            g_vel = fling_velocity(t);
+        } else if (!g_longfired && !g_caught) {
+            int i = hit(x, y);
+            if (i >= 0) launch(i);
+        }
+        g_press = -1; g_dirty = 1;
+        break;
+    case AMOTION_EVENT_ACTION_CANCEL:
+        g_touching = 0; g_press = -1; g_dirty = 1;
+        break;
+    case AMOTION_EVENT_ACTION_SCROLL:           /* mouse wheel / trackpad */
+        g_scroll -= AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0) * 64 * g_density;
+        clamp_scroll();
+        g_dirty = 1;
+        break;
+    }
+}
+
+static void drain_input(void) {
+    AInputEvent *ev;
+    while (g_q && AInputQueue_getEvent(g_q, &ev) >= 0) {
+        if (AInputQueue_preDispatchEvent(g_q, ev)) continue;
+        int handled = 0, type = AInputEvent_getType(ev);
+        if (type == AINPUT_EVENT_TYPE_MOTION) {
+            on_motion(ev);
+            handled = 1;
+        } else if (type == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(ev) == AKEYCODE_BACK) {
+            if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_UP) { g_scroll = 0; g_vel = 0; g_dirty = 1; }
+            handled = 1;                        /* a home screen never "exits" */
+        }
+        AInputQueue_finishEvent(g_q, ev, handled);
+    }
+}
+
+/* One pass: sync with the UI thread, handle input, animate, draw. */
+static void service(void) {
+    lock();
+    ANativeWindow *w = s_win;
+    AInputQueue *q = s_q;
+    int resumed = s_resumed, redraw = s_redraw, evt = s_resume_evt;
+    g_quit = s_quit;
+    s_redraw = 0; s_resume_evt = 0;
+    unlock();
+
+    if (w != g_win) {
+        g_win = w;
+        if (w) ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBA_8888);
+        g_dirty = 1;
+        atomic_store(&a_win, w);
+    }
+    if (q != g_q) {
+        if (g_q) AInputQueue_detachLooper(g_q);
+        g_q = q;
+        if (q) AInputQueue_attachLooper(q, g_lp, 1, NULL, NULL);
+        atomic_store(&a_q, q);
+    }
+    if (evt) {   /* coming back to the home screen: start at the top, re-check apps */
+        g_check = 1; g_scroll = 0; g_vel = 0; g_touching = 0; g_press = -1;
+    }
+    g_resumed = resumed;
+    if (redraw) g_dirty = 1;
+    if (g_win) relayout(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
+
+    drain_input();
+
+    double t = now();
+    float dt = (float)(t - g_tlast);
+    g_tlast = t;
+    if (dt > 0.032f) dt = 0.016f;
+    if (g_vel != 0 && g_resumed) {
+        g_scroll += g_vel * dt;
+        g_vel *= expf(-3.0f * dt);
+        if (g_vel < 30 && g_vel > -30) g_vel = 0;
+        clamp_scroll();
+        g_dirty = 1;
+    }
+    if (g_touching && !g_dragging && !g_longfired && g_press >= 0 && t - g_tdown >= 0.5) {
+        g_longfired = 1;
+        app_info(g_press);
+        g_press = -1;
+        g_dirty = 1;
+    }
+    if (g_dirty && g_win && !g_quit) draw_frame();
+}
+
+static void refresh_apps(void) {
+    int n;
+    App *a = query_apps(&n);
+    if (!a) return;
+    uint64_t sig = 14695981039346656037ULL;
+    for (int i = 0; i < n; i++) sig = hash_str(hash_str(hash_str(sig, a[i].pkg), a[i].cls), a[i].label);
+    if (g_apps && sig == g_sig) { free_apps(a, n); return; }
+
+    for (int i = 0; i < n; i++)            /* keep already rendered icons */
+        for (int k = 0; k < g_napps; k++)
+            if (!strcmp(a[i].pkg, g_apps[k].pkg) && !strcmp(a[i].cls, g_apps[k].cls) &&
+                !strcmp(a[i].label, g_apps[k].label)) {
+                a[i].icon = g_apps[k].icon; g_apps[k].icon = NULL;
+                a[i].text = g_apps[k].text; g_apps[k].text = NULL;
+                a[i].tried = g_apps[k].tried;
+                break;
+            }
+    free_apps(g_apps, g_napps);
+    g_apps = a; g_napps = n; g_sig = sig;
+    g_press = -1; g_dirty = 1;
+
+    int done = 0;
+    for (int i = 0; i < g_napps && !g_quit; i++) {
+        if (g_apps[i].tried) continue;
+        render_app(&g_apps[i]);
+        if (++done % 4 == 0) { g_dirty = 1; service(); }  /* stay responsive */
+    }
+    g_dirty = 1;
+}
+
+static void *render_thread(void *arg) {
+    (void)arg;
+    JavaVM *vm = g_act->vm;
+    if ((*vm)->AttachCurrentThread(vm, (void *)&E, NULL) != 0) {
+        LOGE("AttachCurrentThread failed");
+        return NULL;
+    }
+    g_lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    atomic_store(&a_looper, g_lp);
+    init_jni();
+
+    service();
+    while (!g_quit) {
+        if (g_check && g_win && g_resumed) {
+            g_check = 0;
+            refresh_apps();
+            service();
+            continue;
+        }
+        int timeout = -1;
+        if (g_vel != 0 && g_resumed) {
+            timeout = 0;
+        } else if (g_touching && !g_dragging && !g_longfired && g_press >= 0) {
+            timeout = (int)((0.5 - (now() - g_tdown)) * 1000) + 1;
+            if (timeout < 1) timeout = 1;
+        }
+        int fd, events;
+        void *data;
+        ALooper_pollOnce(timeout, &fd, &events, &data);
+        service();
+    }
+
+    if (g_q) AInputQueue_detachLooper(g_q);
+    atomic_store(&a_q, NULL);
+    atomic_store(&a_win, NULL);
+    free_apps(g_apps, g_napps);
+    g_apps = NULL; g_napps = 0;
+    (*vm)->DetachCurrentThread(vm);
+    return NULL;
+}
+
+/* ---------- UI thread callbacks ---------- */
+static void wake(void) {
+    ALooper *l = atomic_load(&a_looper);
+    if (l) ALooper_wake(l);
+}
+static void post_redraw(void) { lock(); s_redraw = 1; unlock(); wake(); }
+
+static void on_resume(ANativeActivity *a) {
+    (void)a; lock(); s_resumed = 1; s_redraw = 1; s_resume_evt = 1; unlock(); wake();
+}
+static void on_pause(ANativeActivity *a) { (void)a; lock(); s_resumed = 0; unlock(); wake(); }
+static void on_focus(ANativeActivity *a, int f) { (void)a; (void)f; post_redraw(); }
+static void on_config(ANativeActivity *a) { (void)a; post_redraw(); }
+static void on_win_created(ANativeActivity *a, ANativeWindow *w) {
+    (void)a; lock(); s_win = w; s_redraw = 1; unlock(); wake();
+}
+static void on_win_changed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; post_redraw(); }
+static void on_win_destroyed(ANativeActivity *a, ANativeWindow *w) {
+    (void)a; (void)w;
+    lock(); s_win = NULL; unlock(); wake();
+    /* don't return while the render thread may still touch the window */
+    for (int i = 0; i < 3000 && atomic_load(&a_win) != NULL; i++) usleep(1000);
+}
+static void on_queue_created(ANativeActivity *a, AInputQueue *q) {
+    (void)a; lock(); s_q = q; unlock(); wake();
+}
+static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) {
+    (void)a; (void)q;
+    lock(); s_q = NULL; unlock(); wake();
+    for (int i = 0; i < 3000 && atomic_load(&a_q) != NULL; i++) usleep(1000);
+}
+static void on_destroy(ANativeActivity *a) {
+    (void)a;
+    lock(); s_quit = 1; unlock(); wake();
+    pthread_join(g_thread, NULL);
+}
+
+__attribute__((visibility("default")))
+void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size) {
+    (void)saved; (void)saved_size;
+    /* the process may be reused for a new activity instance: reset everything */
+    g_act = a;
+    E = NULL; g_lp = NULL; g_win = NULL; g_q = NULL;
+    g_resumed = g_quit = g_dirty = 0; g_check = 1;
+    g_W = g_H = 0; g_scroll = g_vel = 0; g_touching = 0; g_press = -1;
+    s_win = NULL; s_q = NULL;
+    s_resumed = s_redraw = s_resume_evt = s_quit = 0;
+    atomic_store(&a_win, NULL);
+    atomic_store(&a_q, NULL);
+    atomic_store(&a_looper, NULL);
+
+    ANativeActivityCallbacks *c = a->callbacks;
+    c->onResume = on_resume;
+    c->onPause = on_pause;
+    c->onDestroy = on_destroy;
+    c->onWindowFocusChanged = on_focus;
+    c->onConfigurationChanged = on_config;
+    c->onNativeWindowCreated = on_win_created;
+    c->onNativeWindowResized = on_win_changed;
+    c->onNativeWindowRedrawNeeded = on_win_changed;
+    c->onNativeWindowDestroyed = on_win_destroyed;
+    c->onInputQueueCreated = on_queue_created;
+    c->onInputQueueDestroyed = on_queue_destroyed;
+
+    if (pthread_create(&g_thread, NULL, render_thread, NULL) != 0) LOGE("pthread_create failed");
+}

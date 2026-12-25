@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Standard build with the Android NDK + SDK.
+# (Not the path used for the shipped APK; see tools/sandbox/build_sandbox.sh.)
+#   export ANDROID_HOME=~/Android/Sdk
+#   export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/<version>
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+: "${ANDROID_HOME:?set ANDROID_HOME}" "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
+BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+CCDIR="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -1)"
+OUT="$ROOT/build"; rm -rf "$OUT"; mkdir -p "$OUT/apk"
+
+for pair in arm64-v8a:aarch64 x86_64:x86_64; do
+  abi="${pair%:*}"; arch="${pair#*:}"
+  mkdir -p "$OUT/apk/lib/$abi"
+  "$CCDIR/${arch}-linux-android26-clang" -shared -fPIC -O2 -s -fvisibility=hidden \
+    -Wall -Wextra -Wno-unused-parameter \
+    -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
+    -o "$OUT/apk/lib/$abi/libappdrawer.so" "$ROOT/src/appdrawer.c" \
+    -landroid -llog -ljnigraphics -lm
+done
+
+"$BT/aapt" package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$JAR" -F "$OUT/unaligned.apk"
+(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib)
+"$BT/zipalign" -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
+"$BT/apksigner" sign --ks "$ROOT/signing.keystore" --ks-pass pass:appdrawer --key-pass pass:appdrawer \
+  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc1.apk" "$OUT/aligned.apk"
+echo "Built $OUT/appdrawer-1.0.0.0-rc1.apk"
