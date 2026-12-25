@@ -8,6 +8,7 @@ The Smart Dock is in Java. No Kotlin, no search bar, no A-Z index. Works on Andr
 - The strips along the left and right edges only scroll; touching them never opens an app.
 - Drawer Settings (app icon): the dock shortcut, and "Edge scroll space" on/off with its width
   (1 to 400 px per side; very large values are limited so one column of icons remains).
+- "Classic dock style" (on by default) gives the Smart Dock an old Android look.
 - Smart Dock: drag the handle at least 40% of the way out. A tap does nothing.
 - Android 5 and 6: the dock lists running apps without Shizuku or root, but can only close them
   in the background (a full force stop still needs root).
