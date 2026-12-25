@@ -10,6 +10,7 @@ for abi in armeabi-v7a arm64-v8a x86 x86_64; do
   grep -qx "lib/$abi/libappdrawer.so" <<< "$files" || { echo "Missing native library for $abi"; exit 1; }
 done
 # Android 5 and 6 only understand the old v1 (JAR) signature
-"$BT/apksigner" verify --verbose --min-sdk-version 21 "$APK" | grep -q "v1 scheme (JAR signing): true" \
+signature="$("$BT/apksigner" verify --verbose --min-sdk-version 21 "$APK")"
+grep -q "v1 scheme (JAR signing): true" <<< "$signature" \
   || { echo "No v1 signature"; exit 1; }
 echo "APK checks passed"

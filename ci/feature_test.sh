@@ -14,7 +14,13 @@ dp() { echo $(($1 * DPI / 160)); }
 
 home() { adb shell am start -W -n "$PKG/android.app.NativeActivity" > /dev/null; sleep 3; }
 # our activity has focus, as opposed to whatever it launched
-on_launcher() { adb shell dumpsys window windows | grep mCurrentFocus | grep -q "$PKG/android.app.NativeActivity"; }
+# ("dumpsys window windows" has no mCurrentFocus line on Android 10+, so ask for everything.
+#  Captured first: with pipefail, "adb | grep -q" can fail just because grep stopped early.)
+on_launcher() {
+  focus=$(adb shell dumpsys window | grep mCurrentFocus || true)
+  echo "  focus: $focus"
+  [[ "$focus" == *"$PKG/android.app.NativeActivity"* ]]
+}
 # overlay windows are titled with the bare package name: the handle, plus the panel when open
 overlays() { adb shell dumpsys window windows | grep -cE "Window #[0-9]+ Window\{[0-9a-f]+ u[0-9]+ $PKG\}" || true; }
 # the screen without its top eighth, where the clock changes

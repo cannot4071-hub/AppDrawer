@@ -4,7 +4,7 @@ set -euo pipefail
 PKG=app.mrgemstar.appdrawer
 mkdir -p test-output
 adb install -r build/*.apk
-adb logcat -c
+adb logcat -c || true     # some emulator images refuse; old lines in the log do no harm
 adb shell am start -W -n "$PKG/android.app.NativeActivity"
 sleep 10
 adb shell input swipe 500 1400 500 400 200
@@ -44,9 +44,11 @@ SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 if [ "$SDK" -ge 23 ]; then adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow; fi
 adb shell am start -W -n "$PKG/.DockIcon"
 sleep 5
-adb shell dumpsys activity services "$PKG" | grep -q DockService || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
+services=$(adb shell dumpsys activity services "$PKG")
+grep -q DockService <<< "$services" || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
 # pidof is missing on Android 5
-adb shell ps | grep -q "$PKG" || { echo "App is not running"; exit 1; }
+processes=$(adb shell ps)
+grep -q "$PKG" <<< "$processes" || { echo "App is not running"; exit 1; }
 # with the dock running: held to the same limit
 # clear the restart notice (BACK can't) and the settings screen, so only the dock is left
 sleep 2
