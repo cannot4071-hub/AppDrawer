@@ -23,7 +23,7 @@ done
 
 # the Smart Dock (Java)
 mkdir -p "$OUT/classes"
-javac -nowarn --release 8 -cp "$JAR" -d "$OUT/classes" $(find "$ROOT/java" -name "*.java")
+javac -nowarn --release 8 -cp "$JAR" -d "$OUT/classes" $(find "$ROOT/java" "$ROOT/thirdparty" -name "*.java")
 "$BT/d8" --min-api 26 --lib "$JAR" --output "$OUT/apk" $(find "$OUT/classes" -name "*.class")
 
 "$BT/aapt" package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$JAR" -F "$OUT/unaligned.apk"

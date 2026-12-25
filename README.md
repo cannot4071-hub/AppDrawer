@@ -1,4 +1,4 @@
-# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc3, versionCode 3
+# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc4, versionCode 4
 
 A home screen that is only an app grid, written in C (NativeActivity + JNI).
 No Java/Kotlin code, no search bar, no A-Z index. Android 8.0+ (arm64-v8a, x86_64).
@@ -15,6 +15,10 @@ Recents and gesture navigation, which a normal third-party app cannot replace.
 
 ## Not included
 Widgets, shortcuts, wallpaper, notification dots, folders, work-profile apps.
+
+## Third party
+`thirdparty/shizuku/` is the Shizuku-API client (see its LICENSE), lightly edited to
+drop androidx annotations and Sui, plus its generated AIDL classes.
 
 ## Source
 - `src/appdrawer.c`        the whole app

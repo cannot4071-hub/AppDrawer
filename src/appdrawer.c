@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <math.h>
 
+#define EDGE 20               /* dead strip on the left and right, in pixels */
 #define SELF_PKG "app.mrgemstar.appdrawer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
 
@@ -403,10 +404,10 @@ static void relayout(int w, int h) {
     if (w <= 0 || h <= 0) return;
     if (w != g_W || h != g_H) g_dirty = 1;
     g_W = w; g_H = h;
-    g_cols = (int)(w / (96 * g_density));
+    g_cols = (int)((w - 2 * EDGE) / (96 * g_density));
     if (g_cols < 3) g_cols = 3;
     if (g_cols > 8) g_cols = 8;
-    g_cw = w / g_cols;
+    g_cw = (w - 2 * EDGE) / g_cols;
     g_rowh = (int)(104 * g_density);
     g_padtop = (int)(12 * g_density);
     g_padbot = (int)(24 * g_density);
@@ -415,8 +416,9 @@ static void relayout(int w, int h) {
 static int hit(float x, float y) {
     if (y < g_top || y >= g_H - g_bot) return -1;
     float cy = y - g_top + g_scroll - g_padtop;
-    if (cy < 0 || x < 0 || g_cw <= 0 || g_rowh <= 0) return -1;
-    int c = (int)(x / g_cw), r = (int)(cy / g_rowh);
+    if (x < EDGE || x >= g_W - EDGE) return -1;
+    if (cy < 0 || g_cw <= 0 || g_rowh <= 0) return -1;
+    int c = (int)((x - EDGE) / g_cw), r = (int)(cy / g_rowh);
     if (c >= g_cols) return -1;
     int i = r * g_cols + c;
     return i < g_napps ? i : -1;
@@ -464,15 +466,12 @@ static void highlight(const ANativeWindow_Buffer *b, int x, int y, int w, int h,
     }
 }
 
-/* dark vertical gradient over rows [from, to) */
+/* solid black over rows [from, to) */
 static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
     if (from < 0) from = 0;
     if (to > b->height) to = b->height;
     for (int y = from; y < to; y++) {
-        uint32_t r = 0x16 - 0x0c * y / b->height;
-        uint32_t g = 0x1b - 0x0e * y / b->height;
-        uint32_t bl = 0x24 - 0x12 * y / b->height;
-        uint32_t c = 0xff000000u | (bl << 16) | (g << 8) | r;
+        uint32_t c = 0xff000000u;
         uint32_t *d = (uint32_t *)b->bits + (size_t)y * b->stride;
         for (int x = 0; x < b->width; x++) d[x] = c;
     }
@@ -497,7 +496,7 @@ static void draw_frame(void) {
         for (int c = 0; c < g_cols; c++) {
             int i = r * g_cols + c;
             if (i >= g_napps) break;
-            int tx = c * g_cw + (b.width - g_cw * g_cols) / 2;
+            int tx = EDGE + c * g_cw;
             App *a = &g_apps[i];
             if (i == g_press)
                 highlight(&b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);

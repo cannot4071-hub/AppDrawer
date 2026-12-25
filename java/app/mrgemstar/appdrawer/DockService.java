@@ -13,12 +13,15 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
+import moe.shizuku.server.IRemoteProcess;
+import moe.shizuku.server.IShizukuService;
+import rikka.shizuku.Shizuku;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.*;
 
-/** Right-edge handle that opens a one-column list of apps still running in the background (needs root). */
+/** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku or root). */
 public class DockService extends Service {
     private WindowManager wm;
     private View handle;
@@ -30,6 +33,22 @@ public class DockService extends Service {
     private final Map<String, App> cache = new HashMap<String, App>();   /* worker thread only */
     private List<App> running = new ArrayList<App>();                     /* UI thread only */
     private String note = "Loading\u2026";
+
+    private boolean touching, busy;
+    private final Runnable poll = new Runnable() {          /* keeps the handle up to date */
+        public void run() {
+            PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+            if (power.isInteractive()) refresh();
+            ui.postDelayed(this, 3000);
+        }
+    };
+
+    /** No handle at all while nothing is in the background. */
+    private void updateHandle() {
+        if (handle == null || panel != null || touching) return;
+        boolean empty = running.isEmpty() && !note.startsWith("Start");
+        handle.setVisibility(empty ? View.GONE : View.VISIBLE);
+    }
 
     private static class App {
         String pkg, name;
@@ -49,12 +68,13 @@ public class DockService extends Service {
         if (wm == null) {
             wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             addHandle();
-            refresh();
+            poll.run();
         }
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
+        ui.removeCallbacks(poll);
         removePanel();
         worker.shutdown();
         if (handle != null) wm.removeView(handle);
@@ -75,6 +95,7 @@ public class DockService extends Service {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(radius);
+        g.setStroke(1, 0xff333333);
         return g;
     }
 
@@ -94,6 +115,9 @@ public class DockService extends Service {
             int startY, mode;          /* 0 undecided, 1 pulling the panel, 2 moving the handle */
             public boolean onTouch(View v, MotionEvent e) {
                 float dx = x0 - e.getRawX(), dy = e.getRawY() - y0;
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) touching = true;
+                if (e.getActionMasked() == MotionEvent.ACTION_UP
+                        || e.getActionMasked() == MotionEvent.ACTION_CANCEL) touching = false;
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         x0 = e.getRawX(); y0 = e.getRawY(); startY = handleAt.y; mode = 0;
@@ -123,6 +147,7 @@ public class DockService extends Service {
         });
         handle = touch;
         handleAt = params(dp(28), dp(80), 0);
+        handle.setVisibility(View.GONE);
         wm.addView(handle, handleAt);
     }
 
@@ -147,6 +172,7 @@ public class DockService extends Service {
         panel = null;
         list = null;
         if (handle != null) handle.setAlpha(1f);
+        updateHandle();
     }
 
     /* The window stays put; its content slides, and can be swiped back out. */
@@ -158,7 +184,7 @@ public class DockService extends Service {
             super(DockService.this);
             body = new LinearLayout(DockService.this);
             body.setOrientation(LinearLayout.VERTICAL);
-            body.setBackground(box(0xee161b24, dp(16)));
+            body.setBackground(box(0xff000000, dp(16)));
             addView(body, new FrameLayout.LayoutParams(-1, -1));
         }
 
@@ -226,19 +252,45 @@ public class DockService extends Service {
         for (App a : running) addApp(a);
     }
 
-    private static List<String> root(String command) throws Exception {
-        java.lang.Process p = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
+    static boolean shizukuReady() {
+        try {
+            return Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static List<String> read(InputStream in) throws IOException {
         List<String> out = new ArrayList<String>();
-        BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+        BufferedReader r = new BufferedReader(new InputStreamReader(in));
         for (String line; (line = r.readLine()) != null; ) out.add(line);
-        if (p.waitFor() != 0) throw new Exception("su failed");
+        r.close();
+        return out;
+    }
+
+    /** Runs a command through Shizuku (no root needed), otherwise through su. */
+    private static List<String> shell(String command) throws Exception {
+        List<String> out;
+        int code;
+        if (shizukuReady()) {
+            IRemoteProcess p = IShizukuService.Stub.asInterface(Shizuku.getBinder())
+                    .newProcess(new String[] {"sh", "-c", command}, null, null);
+            out = read(new ParcelFileDescriptor.AutoCloseInputStream(p.getInputStream()));
+            code = p.waitFor();
+            p.destroy();
+        } else {
+            java.lang.Process p = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
+            out = read(p.getInputStream());
+            code = p.waitFor();
+        }
+        if (code != 0) throw new Exception("command failed");
         return out;
     }
 
     /** Packages that are in the system's Recents list AND still have a live process. */
     private Set<String> backgroundApps() throws Exception {
         Set<String> alive = new HashSet<String>();
-        for (String line : root("ps -A -o NAME")) alive.add(line.trim().split(":")[0]);
+        for (String line : shell("ps -A -o NAME")) alive.add(line.trim().split(":")[0]);
 
         Pattern start = Pattern.compile("\\* Recent #\\d+:.*");
         Pattern affinity = Pattern.compile("\\b[AI]=(?:\\d+:)?([A-Za-z0-9_.]+)");
@@ -246,7 +298,7 @@ public class DockService extends Service {
         List<String> tasks = new ArrayList<String>();
         String found = null;
         boolean exact = false;
-        for (String line : root("dumpsys activity recents")) {
+        for (String line : shell("dumpsys activity recents")) {
             if (start.matcher(line.trim()).matches()) {
                 if (found != null) tasks.add(found);
                 Matcher m = affinity.matcher(line);
@@ -267,6 +319,8 @@ public class DockService extends Service {
     }
 
     private void refresh() {
+        if (busy) return;
+        busy = true;
         worker.execute(new Runnable() {
             public void run() {
                 final List<App> apps = new ArrayList<App>();
@@ -287,7 +341,7 @@ public class DockService extends Service {
                         apps.add(a);
                     }
                 } catch (Exception e) {
-                    problem = "Grant root in KernelSU";
+                    problem = "Start Shizuku, then tap Smart Dock";
                 }
                 final String message = problem;
                 ui.post(new Runnable() {
@@ -296,6 +350,8 @@ public class DockService extends Service {
                         running = apps;
                         note = message;
                         if (!same) fill();
+                        busy = false;
+                        updateHandle();
                     }
                 });
             }
@@ -351,7 +407,7 @@ public class DockService extends Service {
             public void run() {
                 boolean ok = true;
                 try {
-                    root("am force-stop " + app.pkg);
+                    shell("am force-stop " + app.pkg);
                 } catch (Exception e) {
                     ok = false;
                 }
@@ -363,7 +419,7 @@ public class DockService extends Service {
                             fill();
                         }
                         Toast.makeText(DockService.this, done ? "Closed " + app.name
-                                : "Could not close: grant root in KernelSU", Toast.LENGTH_SHORT).show();
+                                : "Could not close: check Shizuku or root", Toast.LENGTH_SHORT).show();
                     }
                 });
             }

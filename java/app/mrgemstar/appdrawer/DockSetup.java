@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.widget.Toast;
+import rikka.shizuku.Shizuku;
 
 /** "Smart Dock" icon: asks for one missing permission per tap, then starts the dock. */
 public class DockSetup extends Activity {
@@ -21,7 +22,15 @@ public class DockSetup extends Activity {
                     Uri.parse("package:" + getPackageName())));
         } else {
             startService(new Intent(this, DockService.class));
-            say("Smart Dock is on: swipe the handle on the right edge");
+            /* Shizuku's connection arrives shortly after the app starts */
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                public void run() {
+                    if (Shizuku.pingBinder() && !DockService.shizukuReady()) Shizuku.requestPermission(1);
+                    else say("Smart Dock is on. It appears when apps are in the background");
+                    finish();
+                }
+            }, 700);
+            return;
         }
         finish();
     }
