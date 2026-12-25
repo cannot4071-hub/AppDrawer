@@ -1,3 +1,5 @@
+[![Android](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml/badge.svg)](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml)
+
 # App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc11, versionCode 11
 
 A home screen that is only an app grid, written in C (NativeActivity + JNI).
