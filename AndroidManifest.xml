@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.mrgemstar.appdrawer"
-    android:versionCode="7"
-    android:versionName="1.0.0.0-rc7">
+    android:versionCode="8"
+    android:versionName="1.0.0.0-rc8">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -15,8 +15,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- Smart Dock without Shizuku -->
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 

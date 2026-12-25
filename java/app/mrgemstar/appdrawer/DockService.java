@@ -1,7 +1,6 @@
 package app.mrgemstar.appdrawer;
 
 import android.app.*;
-import android.app.usage.*;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.PixelFormat;
@@ -22,7 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.*;
 
-/** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku, root or Usage access). */
+/** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku or root). */
 public class DockService extends Service {
     static boolean on;
     private WindowManager wm;
@@ -39,20 +38,19 @@ public class DockService extends Service {
     private boolean touching, busy;
     private TextView ram;
     private boolean showUsed;
-    private final Map<String, Long> closed = new ConcurrentHashMap<String, Long>();  /* when we closed it */
     private final Runnable poll = new Runnable() {          /* keeps the handle up to date */
         public void run() {
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
-            if (power.isInteractive()) { refresh(); updateRam(); }
+            if (panel == null) return;
+            if (power.isInteractive()) updateRam();
             ui.postDelayed(this, 3000);
         }
     };
 
-    /** No handle at all while nothing is in the background. */
+    /** The handle is always there. */
     private void updateHandle() {
         if (handle == null || panel != null || touching) return;
-        boolean empty = running.isEmpty() && !note.startsWith("Start");
-        handle.setVisibility(empty ? View.GONE : View.VISIBLE);
+        handle.setVisibility(View.VISIBLE);
     }
 
     private static class App {
@@ -74,9 +72,30 @@ public class DockService extends Service {
             wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             addHandle();
             on = true;
-            poll.run();
         }
+        showBootNotice();
         return START_STICKY;
+    }
+
+    private AlertDialog notice;
+
+    /** Once per restart, on Android 14+, where apps can't be closed without Shizuku. */
+    private void showBootNotice() {
+        if (Build.VERSION.SDK_INT < 34 || notice != null) return;
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        if (prefs.getInt("noticed", -1) == boot) return;
+        notice = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("The device has restarted, if the Shizuku/Shizako service is not "
+                        + "turned on, you can't use the app drawer to close apps.")
+                .setCancelable(false)
+                .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        prefs.edit().putInt("noticed", boot).apply();
+                    }
+                }).create();
+        notice.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+        notice.show();
     }
 
     @Override public void onDestroy() {
@@ -128,7 +147,6 @@ public class DockService extends Service {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         x0 = e.getRawX(); y0 = e.getRawY(); startY = handleAt.y; mode = 0;
-                        refresh();
                         break;
                     case MotionEvent.ACTION_MOVE:
                         if (mode == 0 && (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(10))) {
@@ -154,7 +172,7 @@ public class DockService extends Service {
         });
         handle = touch;
         handleAt = params(dp(28), dp(80), 0);
-        handle.setVisibility(View.GONE);
+        handle.setVisibility(View.VISIBLE);
         wm.addView(handle, handleAt);
     }
 
@@ -265,7 +283,9 @@ public class DockService extends Service {
         TextView total = label(gb(totalRam()), 12);
         total.setTextColor(0xff999999);
         panel.body.addView(total);
-        updateRam();
+        ui.removeCallbacks(poll);
+        poll.run();                 /* RAM figures, only while the panel is up */
+        refresh();                  /* the one Shizuku query per opening */
         fill();
         panel.body.setTranslationX(dp(84));
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
@@ -357,7 +377,6 @@ public class DockService extends Service {
             if (Build.VERSION.SDK_INT >= 34) return false;
             ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).killBackgroundProcesses(pkg);
         }
-        closed.put(pkg, System.currentTimeMillis());
         return true;
     }
 
@@ -392,48 +411,10 @@ public class DockService extends Service {
                 ui.post(new Runnable() {
                     public void run() {
                         Toast.makeText(DockService.this, message, Toast.LENGTH_LONG).show();
-                        refresh();
                     }
                 });
             }
         });
-    }
-
-    static boolean usageAllowed(Context c) {
-        AppOpsManager ops = (AppOpsManager) c.getSystemService(APP_OPS_SERVICE);
-        return ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
-                c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
-    }
-
-    /** Without a shell: apps used since boot, newest first. They may no longer be in memory. */
-    private Set<String> usedApps() throws Exception {
-        if (!usageAllowed(this)) throw new Exception("no usage access");
-        long now = System.currentTimeMillis();
-        UsageEvents events = ((UsageStatsManager) getSystemService(USAGE_STATS_SERVICE))
-                .queryEvents(now - Math.min(SystemClock.elapsedRealtime(), 86400000L), now);
-        final Map<String, Long> last = new HashMap<String, Long>();
-        UsageEvents.Event e = new UsageEvents.Event();
-        while (events.getNextEvent(e))
-            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND)
-                last.put(e.getPackageName(), e.getTimeStamp());
-        List<String> order = new ArrayList<String>(last.keySet());
-        Collections.sort(order, new Comparator<String>() {
-            public int compare(String a, String b) { return last.get(b).compareTo(last.get(a)); }
-        });
-        PackageManager pm = getPackageManager();
-        Set<String> homes = new HashSet<String>();
-        for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_HOME), 0)) homes.add(r.activityInfo.packageName);
-        Set<String> out = new LinkedHashSet<String>();
-        for (String pkg : order) {
-            Long at = closed.get(pkg);
-            if ((at != null && at >= last.get(pkg)) || homes.contains(pkg)
-                    || pkg.equals(getPackageName()) || pkg.equals("com.android.systemui")) continue;
-            try {
-                if ((pm.getApplicationInfo(pkg, 0).flags & ApplicationInfo.FLAG_STOPPED) == 0) out.add(pkg);
-            } catch (PackageManager.NameNotFoundException gone) { /* uninstalled */ }
-        }
-        return out;
     }
 
     static boolean shizukuReady() {
@@ -512,8 +493,7 @@ public class DockService extends Service {
                 PackageManager pm = getPackageManager();
                 try {
                     Set<String> found;
-                    try { found = backgroundApps(); }
-                    catch (Exception noShell) { found = usedApps(); }
+                    found = backgroundApps();
                     for (String pkg : found) {
                         App a = cache.get(pkg);
                         if (a == null) {

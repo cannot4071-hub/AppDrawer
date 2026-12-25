@@ -21,7 +21,14 @@ public class DockSettings extends Activity {
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER);
-        setContentView(page);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(page);
+        setContentView(scroll);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
         show();
     }
 
@@ -55,6 +62,21 @@ public class DockSettings extends Activity {
         });
         page.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
         page.addView(text(name, 14));
+        setup();
+    }
+
+    private void button(String label, View.OnClickListener action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setOnClickListener(action);
+        page.addView(b, new LinearLayout.LayoutParams(-2, -2));
+    }
+
+    private void setup() {
+        if (rikka.shizuku.Shizuku.pingBinder() && !DockService.shizukuReady())
+            button("Allow Shizuku", new View.OnClickListener() {
+                public void onClick(View v) { rikka.shizuku.Shizuku.requestPermission(1); }
+            });
     }
 
     private void choose() {

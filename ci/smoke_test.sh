@@ -12,6 +12,20 @@ sleep 2
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 adb exec-out screencap -p > test-output/screen.png
+
+# RAM trace: the app's memory once a second for 15 seconds, with the launcher on screen
+echo "second,pss_kb" > test-output/ram.csv
+for second in $(seq 1 15); do
+  info=$(adb shell dumpsys meminfo "$PKG")
+  pss=$(echo "$info" | awk '$1 == "TOTAL" && !kb { kb = ($2 == "PSS:") ? $3 : $2 } END { print kb }')
+  [ -n "$pss" ] || { echo "No memory reading: is the app still running?"; echo "$info"; exit 1; }
+  echo "$second,$pss" >> test-output/ram.csv
+  sleep 1
+done
+echo "$info" > test-output/meminfo.txt
+awk -F, 'NR > 1 { s += $2; n++; if (!min || $2 < min) min = $2; if ($2 > max) max = $2 }
+  END { printf "RAM (PSS) over %d samples: min %.1f MB, avg %.1f MB, max %.1f MB\n", n, min/1024, s/n/1024, max/1024 }' \
+  test-output/ram.csv | tee test-output/ram.txt
 adb logcat -d > test-output/logcat.txt
 adb logcat -d -b crash > test-output/crash.txt
 if grep -q "$PKG" test-output/crash.txt; then
