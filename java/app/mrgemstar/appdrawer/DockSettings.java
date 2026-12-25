@@ -3,6 +3,7 @@ package app.mrgemstar.appdrawer;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.*;
@@ -89,7 +90,9 @@ public class DockSettings extends Activity {
         CharSequence[] names = new CharSequence[apps.size() + 1];
         names[0] = "None";
         for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).loadLabel(pm);
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(this, Build.VERSION.SDK_INT >= 22
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("Choose an app")
                 .setItems(names, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {

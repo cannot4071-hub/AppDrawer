@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.pm.*;
 import android.graphics.*;
 import android.graphics.drawable.*;
+import android.os.Build;
 
 /** The app's own icon artwork, without the squircle mask, no bigger than it is shown. */
 final class Icons {
@@ -20,7 +21,7 @@ final class Icons {
         int size = Math.round(dp * c.getResources().getDisplayMetrics().density);
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        if (d instanceof AdaptiveIconDrawable) {
+        if (Build.VERSION.SDK_INT >= 26 && d instanceof AdaptiveIconDrawable) {
             /* both layers into a square; the middle 2/3 is the visible part */
             AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
             int extra = size / 4;

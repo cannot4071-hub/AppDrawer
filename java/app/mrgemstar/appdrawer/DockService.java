@@ -24,6 +24,8 @@ import java.util.regex.*;
 /** Right-edge handle that opens a one-column list of apps still running in the background (Shizuku or root). */
 public class DockService extends Service {
     static boolean on;
+    private static final int PANEL_DP = 84;
+    private static final float OPEN_AT = 0.4f;      /* share of the panel to drag out */
     private WindowManager wm;
     private View handle;
     private Panel panel;
@@ -62,10 +64,16 @@ public class DockService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
         if (!DockSetup.allowed(this)) { stopSelf(); return START_NOT_STICKY; }
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        nm.createNotificationChannel(new NotificationChannel("dock", "Smart Dock",
-                NotificationManager.IMPORTANCE_MIN));
-        startForeground(1, new Notification.Builder(this, "dock")
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.createNotificationChannel(new NotificationChannel("dock", "Smart Dock",
+                    NotificationManager.IMPORTANCE_MIN));
+            builder = new Notification.Builder(this, "dock");
+        } else {
+            builder = new Notification.Builder(this).setPriority(Notification.PRIORITY_MIN);
+        }
+        startForeground(1, builder
                 .setSmallIcon(android.R.drawable.ic_menu_sort_by_size)
                 .setContentTitle("Smart Dock is running").build());
         if (wm == null) {
@@ -120,10 +128,16 @@ public class DockService extends Service {
 
     private WindowManager.LayoutParams params(int w, int h, int flags) {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                overlayType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | flags, PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
         return p;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int overlayType() {
+        return Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
     }
 
     private static GradientDrawable box(int color, float radius) {
@@ -162,15 +176,15 @@ public class DockService extends Service {
                             mode = dx > Math.abs(dy) ? 1 : 2;
                             if (mode == 1) showPanel();
                         }
-                        if (mode == 1) slide(dp(84) - dx);
+                        if (mode == 1) slide(dp(PANEL_DP) - dx);
                         if (mode == 2) {
                             handleAt.y = startY + (int) dy;
                             wm.updateViewLayout(handle, handleAt);
                         }
                         break;
                     case MotionEvent.ACTION_UP:
-                        if (mode == 1) settle(dx > dp(30));
-                        else if (mode == 0) { showPanel(); settle(true); }   /* plain tap */
+                        /* a tap does nothing; the panel opens only if pulled far enough */
+                        if (mode == 1) settle(dx >= dp(PANEL_DP) * OPEN_AT);
                         break;
                     case MotionEvent.ACTION_CANCEL:
                         if (mode == 1) settle(false);
@@ -186,13 +200,13 @@ public class DockService extends Service {
     }
 
     private void slide(float x) {
-        if (panel != null) panel.body.setTranslationX(Math.max(0, Math.min(dp(84), x)));
+        if (panel != null) panel.body.setTranslationX(Math.max(0, Math.min(dp(PANEL_DP), x)));
     }
 
     private void settle(final boolean open) {
         if (panel == null) return;
         final Panel p = panel;
-        p.body.animate().translationX(open ? 0 : dp(84)).setDuration(160)
+        p.body.animate().translationX(open ? 0 : dp(PANEL_DP)).setDuration(160)
                 .withEndAction(new Runnable() {
                     public void run() { if (!open && panel == p) removePanel(); }
                 }).start();
@@ -296,10 +310,10 @@ public class DockService extends Service {
         poll.run();                 /* RAM figures, only while the panel is up */
         refresh();                  /* the one Shizuku query per opening */
         fill();
-        panel.body.setTranslationX(dp(84));
+        panel.body.setTranslationX(dp(PANEL_DP));
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
         int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.75f);
-        wm.addView(panel, params(dp(84), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
+        wm.addView(panel, params(dp(PANEL_DP), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
     }
 
     /** The chosen shortcut: icon only, outside the scrolling list. */
@@ -464,7 +478,10 @@ public class DockService extends Service {
     /** Packages that are in the system's Recents list AND still have a live process. */
     private Set<String> backgroundApps() throws Exception {
         Set<String> alive = new HashSet<String>();
-        for (String line : shell("ps -A -o NAME")) alive.add(line.trim().split(":")[0]);
+        for (String line : shell(Build.VERSION.SDK_INT >= 26 ? "ps -A -o NAME" : "ps")) {
+            String[] columns = line.trim().split("\\s+");     /* old ps: the name is last */
+            alive.add(columns[columns.length - 1].split(":")[0]);
+        }
 
         Pattern start = Pattern.compile("\\* Recent #\\d+:.*");
         Pattern affinity = Pattern.compile("\\b[AI]=(?:\\d+:)?([A-Za-z0-9_.]+)");
@@ -492,6 +509,20 @@ public class DockService extends Service {
         return out;
     }
 
+    /** Android 5 and 6 still let an app see other processes, so no Shizuku or root is needed. */
+    private Set<String> runningWithoutShell() {
+        Set<String> out = new LinkedHashSet<String>();
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        List<ActivityManager.RunningAppProcessInfo> processes = am.getRunningAppProcesses();
+        if (processes != null)             /* most recently used first */
+            for (ActivityManager.RunningAppProcessInfo p : processes)
+                if (p.pkgList != null)
+                    for (String pkg : p.pkgList)
+                        if (!pkg.equals(getPackageName()) && !pkg.equals("com.android.systemui"))
+                            out.add(pkg);
+        return out;
+    }
+
     private void refresh() {
         if (busy) return;
         busy = true;
@@ -502,7 +533,12 @@ public class DockService extends Service {
                 PackageManager pm = getPackageManager();
                 try {
                     Set<String> found;
-                    found = backgroundApps();
+                    try {
+                        found = backgroundApps();
+                    } catch (Exception e) {
+                        if (Build.VERSION.SDK_INT >= 24) throw e;
+                        found = runningWithoutShell();
+                    }
                     for (String pkg : found) {
                         App a = cache.get(pkg);
                         if (a == null) {
