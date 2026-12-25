@@ -3,6 +3,8 @@ package app.mrgemstar.appdrawer;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -125,9 +127,10 @@ public class DockSettings extends Activity {
             });
     }
 
+    /** The classic pre-Android 3 dialog, to go with the sliders. */
+    @SuppressWarnings("deprecation")
     static int dialogTheme() {
-        return Build.VERSION.SDK_INT >= 22 ? android.R.style.Theme_DeviceDefault_Dialog_Alert
-                : AlertDialog.THEME_DEVICE_DEFAULT_DARK;
+        return AlertDialog.THEME_TRADITIONAL;
     }
 
     private void choose() {
@@ -140,9 +143,29 @@ public class DockSettings extends Activity {
         CharSequence[] names = new CharSequence[apps.size() + 1];
         names[0] = "None";
         for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).loadLabel(pm);
-        new AlertDialog.Builder(this, dialogTheme())
-                .setTitle("Choose an app")
-                .setItems(names, new DialogInterface.OnClickListener() {
+        final AlertDialog.Builder dialog = new AlertDialog.Builder(this, dialogTheme());
+        final Map<Integer, Drawable> icons = new HashMap<Integer, Drawable>();  /* dies with the list */
+        ListAdapter rows = new ArrayAdapter<CharSequence>(dialog.getContext(),
+                android.R.layout.select_dialog_item, android.R.id.text1, names) {
+            @Override public View getView(int position, View reuse, ViewGroup parent) {
+                TextView row = (TextView) super.getView(position, reuse, parent);
+                Drawable icon = icons.get(position);
+                if (icon == null) {             /* only rows that come on screen are loaded */
+                    if (position > 0) try {
+                        icon = Icons.raw(DockSettings.this,
+                                apps.get(position - 1).activityInfo.packageName, 40);
+                    } catch (PackageManager.NameNotFoundException gone) { /* blank below */ }
+                    if (icon == null) icon = new ColorDrawable(0);      /* keeps "None" aligned */
+                    icons.put(position, icon);
+                }
+                icon.setBounds(0, 0, dp(40), dp(40));
+                row.setCompoundDrawables(icon, null, null, null);
+                row.setCompoundDrawablePadding(dp(12));
+                return row;
+            }
+        };
+        dialog.setTitle("Choose an app")
+                .setAdapter(rows, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
                         getSharedPreferences("dock", MODE_PRIVATE).edit().putString("pin",
                                 which == 0 ? null : apps.get(which - 1).activityInfo.packageName).apply();
