@@ -11,24 +11,28 @@ ZIG=(python3 -m ziglang cc)
 # symbols each system library provides (only what the app uses)
 declare -A SYMS=(
   [c]="pthread_create pthread_join usleep clock_gettime malloc calloc free qsort memcpy memset strlen strcmp strcasecmp strdup"
+  [dl]="dlopen dlsym"
   [m]="expf"
   [log]="__android_log_print"
   [android]="ALooper_prepare ALooper_pollOnce ALooper_wake ANativeWindow_setBuffersGeometry ANativeWindow_lock ANativeWindow_unlockAndPost ANativeWindow_getWidth ANativeWindow_getHeight AInputQueue_attachLooper AInputQueue_detachLooper AInputQueue_getEvent AInputQueue_preDispatchEvent AInputQueue_finishEvent AInputEvent_getType AKeyEvent_getKeyCode AKeyEvent_getAction AMotionEvent_getAction AMotionEvent_getEventTime AMotionEvent_getX AMotionEvent_getY AMotionEvent_getAxisValue"
   [jnigraphics]="AndroidBitmap_getInfo AndroidBitmap_lockPixels AndroidBitmap_unlockPixels"
 )
 
-for pair in arm64-v8a:aarch64 x86_64:x86_64; do
-  abi="${pair%:*}"; arch="${pair#*:}"
+for pair in arm64-v8a:aarch64-linux-none armeabi-v7a:arm-linux-musleabi \
+            x86_64:x86_64-linux-none x86:x86-linux-none; do
+  abi="${pair%:*}"; target="${pair#*:}"
   stubs="$OUT/stubs/$abi"; mkdir -p "$stubs" "$OUT/apk/lib/$abi"
   stubargs=()
-  for l in c m log android jnigraphics; do   # link-time stand-ins, never packaged
+  for l in c m dl log android jnigraphics; do   # link-time stand-ins, never packaged
     for sym in ${SYMS[$l]}; do echo "void $sym(void) {}"; done > "$stubs/$l.c"
-    "${ZIG[@]}" -target "$arch-linux-none" -shared -nostdlib -fPIC -fno-builtin \
+    "${ZIG[@]}" -target "$target" -shared -nostdlib -fPIC -fno-builtin \
       -Wl,-soname,"lib$l.so" -o "$stubs/lib$l.so" "$stubs/$l.c"
     stubargs+=("$stubs/lib$l.so")
   done
-  extra=(); [ "$arch" = aarch64 ] && extra=(-mno-outline-atomics)
-  "${ZIG[@]}" -target "$arch-linux-none" -shared -nostdlib -fPIC -O2 -s \
+  extra=()
+  [ "$abi" = arm64-v8a ] && extra=(-mno-outline-atomics)
+  [ "$abi" = armeabi-v7a ] && extra=(-mcpu=cortex_a8 -mfloat-abi=softfp -mthumb)
+  "${ZIG[@]}" -target "$target" -shared -nostdlib -fPIC -O2 -s \
     -ffreestanding -fno-stack-protector -fno-sanitize=all -fvisibility=hidden "${extra[@]}" \
     -Wall -Wextra -Wno-unused-parameter \
     -I"$ROOT/tools/sandbox/shim" -I"$JDK/include" -I"$JDK/include/linux" \
@@ -39,7 +43,7 @@ done
 # the Smart Dock (Java)
 mkdir -p "$OUT/classes"
 javac -nowarn --release 8 -cp "$ANDROID_JAR" -d "$OUT/classes" $(find "$ROOT/java" "$ROOT/thirdparty" -name "*.java")
-dalvik-exchange --dex --min-sdk-version=26 --output="$OUT/apk/classes.dex" "$OUT/classes"
+dalvik-exchange --dex --min-sdk-version=21 --output="$OUT/apk/classes.dex" "$OUT/classes"
 
 aapt package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" -I "$ANDROID_JAR" -F "$OUT/unaligned.apk"
 (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" lib classes.dex)
@@ -49,6 +53,6 @@ KS="$ROOT/signing.keystore"
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass appdrawer -keypass appdrawer \
   -alias appdrawer -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=mrgemstar"
 apksigner sign --ks "$KS" --ks-pass pass:appdrawer --key-pass pass:appdrawer \
-  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc10.apk" "$OUT/aligned.apk"
-apksigner verify "$OUT/appdrawer-1.0.0.0-rc10.apk"
-echo "Built $OUT/appdrawer-1.0.0.0-rc10.apk"
+  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc11.apk" "$OUT/aligned.apk"
+apksigner verify "$OUT/appdrawer-1.0.0.0-rc11.apk"
+echo "Built $OUT/appdrawer-1.0.0.0-rc11.apk"
