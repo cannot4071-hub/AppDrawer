@@ -39,11 +39,14 @@ adb logcat -d -b crash > test-output/crash.txt
 if grep -q "$PKG" test-output/crash.txt; then
   echo "App crashed:"; cat test-output/crash.txt; exit 1
 fi
-adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow
+SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+# before Android 6 the overlay permission comes with the install
+if [ "$SDK" -ge 23 ]; then adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow; fi
 adb shell am start -W -n "$PKG/.DockIcon"
 sleep 5
 adb shell dumpsys activity services "$PKG" | grep -q DockService || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
-adb shell pidof "$PKG" || { echo "App is not running"; exit 1; }
+# pidof is missing on Android 5
+adb shell ps | grep -q "$PKG" || { echo "App is not running"; exit 1; }
 # with the dock running: held to the same limit
 # clear the restart notice (BACK can't) and the settings screen, so only the dock is left
 sleep 2
@@ -65,3 +68,4 @@ if [ "$median" -gt "$RAM_LIMIT_KB" ]; then
   echo "RAM limit exceeded with dock: $median KB > $RAM_LIMIT_KB KB"; exit 1
 fi
 echo "Smoke test passed"
+bash ci/feature_test.sh
