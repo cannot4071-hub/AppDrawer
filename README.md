@@ -6,6 +6,8 @@ Includes an optional Smart Dock for power users that will uninstall/disable the 
 
 No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeabi-v7a, x86_64, x86).
 
+[![Android](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml/badge.svg)](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml)
+
 ## Use
 - Tap to open an app.
 - Long press for app info.
