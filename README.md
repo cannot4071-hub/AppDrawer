@@ -5,8 +5,16 @@ A launcher, which is a simple app grid, written in C (NativeActivity + JNI).
 Includes an optional Smart Dock for power users that will uninstall/disable the stock launcher, (is in Java).
 
 No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeabi-v7a, x86_64, x86).
+#
+##### Build
 
 [![Android](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml/badge.svg)](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml)
+
+##### Release
+
+[![Android](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml/badge.svg?event=release)](https://github.com/cannot4071-hub/AppDrawer/actions/workflows/android.yml)
+
+#
 
 ## Use
 - Tap to open an app.
