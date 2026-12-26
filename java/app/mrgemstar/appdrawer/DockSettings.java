@@ -70,6 +70,12 @@ public class DockSettings extends Activity {
         page.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
         page.addView(text(name, 14));
         setup();
+        onOff("A-Z bar", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("az_on", true),
+                new Switched() {            /* the launcher reads it when it comes back */
+                    public void to(boolean on) {
+                        getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("az_on", on).apply();
+                    }
+                });
         onOff("Classic dock style", classic(this), new Switched() {
             public void to(boolean on) {
                 getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("classic", on).apply();

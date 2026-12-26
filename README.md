@@ -21,6 +21,7 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - Long press for app info.
 - Press back key to jump back on top.
 - The strips along the left and right edges only scroll touching them never opens an app.
+- A-Z bar on the left of the drawer: slide on it to jump by first letter (can be switched off)
 - Dock Settings (app icon): the dock shortcut, and "Edge scroll space" on/off with its width
   (1 to 400 px per side; very large values are limited so one column of icons remains).
 - "Classic dock style" (on by default) gives the Smart Dock an old Android look.

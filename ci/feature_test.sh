@@ -51,11 +51,12 @@ cols=$(((W - 2 * $(dp 32)) / $(dp 84)))
 cell=$(((W - 2 * $(dp 32)) / cols))
 row_y=$(dp 90)
 
-for edge_x in $(dp 14) $((W - $(dp 14))); do
+# dp 28 on the left: inside the dead strip but right of the A-Z bar
+for edge_x in $(dp 28) $((W - $(dp 14))); do
   adb shell input tap "$edge_x" "$row_y"; sleep 2
   on_launcher && pass "tap at x=$edge_x (edge) opens nothing" || { fail "tap at x=$edge_x (edge) opened something"; home; }
 done
-adb shell input swipe $(dp 14) "$row_y" $(dp 14) "$row_y" 900; sleep 2    # held still
+adb shell input swipe $(dp 28) "$row_y" $(dp 28) "$row_y" 900; sleep 2    # held still
 on_launcher && pass "long press on the edge does nothing" || { fail "long press on the edge opened something"; home; }
 
 adb shell input tap $(($(dp 32) + cell / 2)) "$row_y"; sleep 4
@@ -65,7 +66,7 @@ if on_launcher; then fail "tap on an icon did not open it"; else pass "tap on an
 adb shell wm size "${W}x$((H / 2))"
 trap 'adb shell wm size reset' EXIT
 H=$((H / 2))
-for edge_x in $(dp 14) $((W - $(dp 14))); do
+for edge_x in $(dp 28) $((W - $(dp 14))); do
   adb shell am force-stop "$PKG"; home          # a fresh start is at the top
   sleep 4                                       # let the icons load
   before=$(shot)
@@ -73,6 +74,53 @@ for edge_x in $(dp 14) $((W - $(dp 14))); do
   after=$(shot)
   [ "$before" != "$after" ] && on_launcher && pass "swipe at x=$edge_x (edge) scrolls" || fail "swipe at x=$edge_x (edge) did not scroll"
 done
+
+# ---- A-Z bar (still on the short screen)
+fresh() { adb shell am force-stop "$PKG"; adb logcat -c || true; home; sleep 4; }
+fresh
+geo=$(adb logcat -d -s AppDrawer:I | grep -o 'az top=[0-9]* span=[0-9]*' | tail -n 1 || true)
+if [ -z "$geo" ]; then
+  fail "the A-Z bar was not drawn"
+else
+  read -r top span <<< "$(echo "$geo" | tr -c '0-9\n' ' ')"
+  letter_y() { echo $((top + span * (2 * $1 + 1) / 52)); }   # 0 is A, 25 is Z
+  bar_x=$(dp 12)
+
+  before=$(shot)
+  adb shell input tap "$bar_x" "$(letter_y 25)"; sleep 3
+  [ "$before" = "$(shot)" ] && on_launcher && pass "a letter with no apps (Z) moves nothing" || fail "Z changed the screen"
+
+  adb shell input tap "$bar_x" "$(letter_y 18)"; sleep 3       # S: at least Settings
+  [ "$before" != "$(shot)" ] && on_launcher && pass "letter S jumps down the list" || fail "letter S did not move the list"
+fi
+
+# ---- A-Z bar switched off in Dock Settings
+adb shell wm size reset
+H=$((H * 2))
+adb shell am start -W -n "$PKG/.DockIcon" > /dev/null; sleep 3
+bounds=""
+for attempt in 1 2 3 4 5; do
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null || true
+  bounds=$(adb shell cat /sdcard/ui.xml | grep -o 'text="A-Z bar"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
+  [ -n "$bounds" ] && break
+  adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 2)) 400; sleep 2
+done
+if [ -z "$bounds" ]; then
+  fail "no A-Z bar switch in Dock Settings"
+else
+  read -r x1 y1 x2 y2 <<< "$bounds"
+  adb shell input tap $((x2 + $(dp 20))) $(((y1 + y2) / 2)); sleep 2   # left end of the slider: OFF
+  fresh
+  log=$(adb logcat -d -s AppDrawer:I || true)
+  if [[ "$log" == *"az top="* ]]; then
+    fail "the A-Z bar is still drawn after switching it off"
+  else
+    pass "the A-Z bar can be switched off"
+  fi
+  pss=$(adb shell dumpsys meminfo "$PKG" | awk '$1 == "TOTAL" && !kb { kb = ($2 == "PSS:") ? $3 : $2 } END { print kb }')
+  echo "launcher, A-Z off: ${pss} KB" | tee -a test-output/ram.txt
+  [ "${pss:-999999}" -le $((27 * 1024)) ] && pass "RAM within limit with A-Z off" || fail "RAM over limit with A-Z off"
+fi
 
 adb logcat -d -b crash > test-output/crash.txt
 grep -q "$PKG" test-output/crash.txt && fail "the app crashed (see crash.txt)" || pass "no crashes"

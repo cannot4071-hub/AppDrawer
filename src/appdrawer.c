@@ -54,6 +54,23 @@ static int g_edge;                             /* width of each side strip, pixe
 static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
+/* A-Z bar: a few integers and a constant font, so it never allocates, on or off */
+#define AZ_DP 24              /* width of the letter bar */
+#define AZ_GAP_PX 10          /* clear space between the bar and the icons */
+#define AZ_DIM_S 0.7          /* how long the other apps stay dark */
+static int g_az_on = 1, g_left;                /* g_left: where the grid starts */
+static int g_azdrag, g_az_last = -1, g_dim = -1;   /* letters are 0..25, -1: none */
+static double g_dim_until;
+/* 5x7 capitals, one byte per row, in read-only memory */
+static const uint8_t AZ_FONT[26][7] = {
+    {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14}, {30,17,17,17,17,17,30},
+    {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16}, {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17},
+    {14,4,4,4,4,4,14},      {7,2,2,2,2,18,12},      {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+    {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14}, {30,17,17,30,16,16,16},
+    {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17}, {15,16,16,14,1,1,30},   {31,4,4,4,4,4,4},
+    {17,17,17,17,17,17,14}, {17,17,17,17,17,10,4},  {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
+    {17,17,10,4,4,4,4},     {31,1,2,4,8,16,31}};
+
 static App *g_apps;
 static int g_napps;
 static uint64_t g_sig;
@@ -536,6 +553,13 @@ static void set_label_width(int width) {
     g_dirty = 1;
 }
 
+/* Where the icons may start: pushed right only as far as the letter bar needs. */
+static int az_left(void) {
+    if (!g_az_on) return g_edge;
+    int need = (int)(AZ_DP * g_density) + AZ_GAP_PX;
+    return g_edge > need ? g_edge : need;
+}
+
 static void relayout(int w, int h) {
     if (w <= 0 || h <= 0) return;
     if (w != g_W || h != g_H) g_dirty = 1;
@@ -544,7 +568,8 @@ static void relayout(int w, int h) {
         g_edge = g_edge_px > 0 ? g_edge_px : (int)(EDGE_DP * g_density);
         int most = (w - g_icon) / 2;               /* always leave one column of icons */
         if (g_edge > most) g_edge = most > 0 ? most : 0;
-        int usable = w - 2 * g_edge;
+        g_left = az_left();
+        int usable = w - g_left - g_edge;
         g_cols = (int)(usable / (84 * g_density));
         if (g_cols < 3) {                          /* wide strips: fewer columns */
             g_cols = (int)(usable / (60 * g_density));
@@ -553,15 +578,17 @@ static void relayout(int w, int h) {
         }
     } else {
         g_edge = EDGE_OFF_PX;
-        g_cols = (int)((w - 2 * g_edge) / (96 * g_density));
+        g_left = az_left();
+        g_cols = (int)((w - g_left - g_edge) / (96 * g_density));
         if (g_cols < 3) g_cols = 3;
     }
     if (g_cols > 8) g_cols = 8;
-    g_cw = (w - 2 * g_edge) / g_cols;
+    g_cw = (w - g_left - g_edge) / g_cols;
     g_rowh = (int)(104 * g_density);
     g_padtop = (int)(12 * g_density);
     g_padbot = (int)(24 * g_density);
     int label = g_tw;
+    if (g_az_on && label > g_cw) label = g_cw;   /* never over the bar */
     if (g_edge_on) {
         label = (int)(82 * g_density);
         if (label > g_cw) label = g_cw;
@@ -572,9 +599,9 @@ static void relayout(int w, int h) {
 static int hit(float x, float y) {
     if (y < g_top || y >= g_H - g_bot) return -1;
     float cy = y - g_top + g_scroll - g_padtop;
-    if (x < g_edge || x >= g_W - g_edge) return -1;
+    if (x < g_left || x >= g_W - g_edge) return -1;
     if (cy < 0 || g_cw <= 0 || g_rowh <= 0) return -1;
-    int c = (int)((x - g_edge) / g_cw), r = (int)(cy / g_rowh);
+    int c = (int)((x - g_left) / g_cw), r = (int)(cy / g_rowh);
     if (c >= g_cols) return -1;
     int i = r * g_cols + c;
     return i < g_napps ? i : -1;
@@ -645,6 +672,79 @@ static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
     }
 }
 
+static int letter_of(const char *s) {
+    int c = (unsigned char)s[0];
+    if (c >= 'a' && c <= 'z') return c - 'a';
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    return -1;
+}
+
+/* a quarter of the brightness, in place */
+static void darken(const ANativeWindow_Buffer *b, int x, int y, int w, int h) {
+    for (int py = y < 0 ? 0 : y; py < y + h && py < b->height; py++) {
+        uint32_t *d = (uint32_t *)b->bits + (size_t)py * b->stride;
+        for (int px = x < 0 ? 0 : x; px < x + w && px < b->width; px++)
+            d[px] = 0xff000000u | ((d[px] >> 2) & 0x003f3f3fu);
+    }
+}
+
+/* vertical extent of the letters */
+static void az_span(int height, int *top, int *span) {
+    int pad = (int)(12 * g_density);
+    *top = g_top + pad;
+    *span = height - g_top - g_bot - 2 * pad;
+    if (*span < 26) *span = 26;
+}
+
+static void draw_az(const ANativeWindow_Buffer *b) {
+    int top, span, w = (int)(AZ_DP * g_density);
+    az_span(b->height, &top, &span);
+    static int logged_top = -1, logged_span = -1;       /* the CI test reads this line */
+    if (top != logged_top || span != logged_span) {
+        logged_top = top; logged_span = span;
+        __android_log_print(ANDROID_LOG_INFO, "AppDrawer", "az top=%d span=%d", top, span);
+    }
+    int scale = span / 26 / 9;
+    if (scale > w / 8) scale = w / 8;
+    if (scale < 1) scale = 1;
+    for (int l = 0; l < 26; l++) {
+        int x = (w - 5 * scale) / 2;
+        int y = top + span * (2 * l + 1) / 52 - 7 * scale / 2;
+        uint32_t color = (g_azdrag && l == g_az_last) ? 0xff00c0ffu : 0xffc0c0c0u;  /* yellow */
+        for (int row = 0; row < 7 * scale; row++) {
+            if (y + row < 0 || y + row >= b->height) continue;
+            uint32_t *d = (uint32_t *)b->bits + (size_t)(y + row) * b->stride;
+            for (int col = 0; col < 5 * scale; col++)
+                if (AZ_FONT[l][row / scale] & (16 >> (col / scale))) d[x + col] = color;
+        }
+    }
+}
+
+/* Jump to the letter under the finger. A letter with no apps moves nothing. */
+static void az_jump(float y) {
+    int top, span;
+    az_span(g_H, &top, &span);
+    int l = (int)((y - top) * 26 / span);
+    if (l < 0) l = 0;
+    else if (l > 25) l = 25;
+    if (l == g_az_last) return;
+    g_az_last = l;
+    g_dirty = 1;
+    int found = -1;
+    apps_lock();
+    for (int i = 0; i < g_napps && found < 0; i++)
+        if (letter_of(g_apps[i].label) == l) found = i;
+    apps_unlock();
+    if (found < 0) {
+        return;                              /* no app: stay exactly where we are */
+    } else if (g_cols > 0) {
+        g_scroll = (float)(found / g_cols * g_rowh);
+        clamp_scroll();
+        g_dim = l;
+        g_dim_until = now() + AZ_DIM_S;
+    }
+}
+
 /* Memory follows the screen, not the number of installed apps: drop the pixels of
  * apps more than KEEP_ROWS above or below what is visible. */
 static void trim_icons(int first_row, int end_row) {
@@ -680,18 +780,21 @@ static void draw_frame(void) {
         for (int c = 0; c < g_cols; c++) {
             int i = r * g_cols + c;
             if (i >= g_napps) break;
-            int tx = g_edge + c * g_cw;
+            int tx = g_left + c * g_cw;
             App *a = &g_apps[i];
             if (i == g_press)
                 highlight(&b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
             if (a->icon) blit(&b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
             if (a->text) blit_text(&b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
                               ty + m + g_icon + m / 2);
+            if (g_dim >= 0 && letter_of(a->label) != g_dim)
+                darken(&b, tx, ty, g_cw, g_rowh);
         }
     }
     /* keep scrolled icons out from under the system bars */
     fill_background(&b, 0, g_top);
     fill_background(&b, b.height - g_bot, b.height);
+    if (g_az_on) draw_az(&b);
     int moved = first != g_first_row || r != g_end_row || g_cols != g_row_cols;
     g_first_row = first; g_end_row = r; g_row_cols = g_cols; g_row_dir = g_scroll_dir;
     trim_icons(first, r);
@@ -750,6 +853,13 @@ static void on_motion(AInputEvent *ev) {
 
     switch (action) {
     case AMOTION_EVENT_ACTION_DOWN:
+        if (g_az_on && x < AZ_DP * g_density) {
+            g_azdrag = 1; g_az_last = -1; g_vel = 0; g_touching = 0; g_press = -1;
+            az_jump(y);
+            g_dirty = 1;
+            break;
+        }
+        g_azdrag = 0;
         g_caught = g_vel > 80 || g_vel < -80;   /* touch only stops a fling */
         g_vel = 0;
         g_touching = 1; g_dragging = 0; g_longfired = 0;
@@ -759,15 +869,23 @@ static void on_motion(AInputEvent *ev) {
         g_dirty = 1;
         break;
     case AMOTION_EVENT_ACTION_MOVE:
+        if (g_azdrag) { az_jump(y); break; }
         if (!g_touching) break;
         add_sample(t, y);
         if (!g_dragging && (y - g_y0 > slop || g_y0 - y > slop || x - g_x0 > slop || g_x0 - x > slop)) {
             g_dragging = 1; g_press = -1; g_y0 = y; g_scroll0 = g_scroll; g_tdrag = t;
+            g_dim = -1;                          /* scrolling lifts the darkness */
             g_dirty = 1;
         }
         if (g_dragging) g_dirty = 1;             /* the next frame moves the list */
         break;
     case AMOTION_EVENT_ACTION_UP:
+        if (g_azdrag) {
+            g_azdrag = 0;
+            if (g_dim >= 0) g_dim_until = now() + AZ_DIM_S;
+            g_dirty = 1;
+            break;
+        }
         if (!g_touching) break;
         g_touching = 0;
         if (g_dragging) {
@@ -782,11 +900,12 @@ static void on_motion(AInputEvent *ev) {
         g_press = -1; g_dirty = 1;
         break;
     case AMOTION_EVENT_ACTION_CANCEL:
-        g_touching = 0; g_dragging = 0; g_press = -1; g_dirty = 1;
+        g_touching = 0; g_dragging = 0; g_azdrag = 0; g_press = -1; g_dirty = 1;
         break;
     case AMOTION_EVENT_ACTION_SCROLL:           /* mouse wheel / trackpad */
         g_scroll -= AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0) * 64 * g_density;
         clamp_scroll();
+        g_dim = -1;
         g_dirty = 1;
         break;
     }
@@ -915,6 +1034,7 @@ static void service(void) {
     }
     if (evt) {   /* coming back to the home screen: start at the top, re-check apps */
         g_check = 1; g_scroll = 0; g_vel = 0; g_touching = 0; g_dragging = 0; g_press = -1;
+        g_azdrag = 0; g_dim = -1;
     }
     g_resumed = resumed;
     if (redraw) g_dirty = 1;
@@ -924,6 +1044,8 @@ static void service(void) {
     if (g_win && redraw) update_insets(ctop, cbot);
 
     drain_input();
+
+    if (g_dim >= 0 && !g_azdrag && now() >= g_dim_until) { g_dim = -1; g_dirty = 1; }
 
     if (g_touching && !g_dragging && !g_longfired && g_press >= 0 && now() - g_tdown >= 0.5) {
         g_longfired = 1;
@@ -958,8 +1080,11 @@ static void read_prefs(void) {
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("edge_on"), 1) != 0;
         int px = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("edge_px"), (jint)-1);
-        if (!jex() && (on != g_edge_on || px != g_edge_px)) {
-            g_edge_on = on; g_edge_px = px; g_dirty = 1;
+        int az = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("az_on"), 1) != 0;
+        if (!jex() && (on != g_edge_on || px != g_edge_px || az != g_az_on)) {
+            g_edge_on = on; g_edge_px = px; g_az_on = az; g_dirty = 1;
+            g_azdrag = 0; g_dim = -1;
         }
     }
     (*E)->PopLocalFrame(E, NULL);
@@ -1021,6 +1146,11 @@ static void *render_thread(void *arg) {
         } else if (g_touching && !g_dragging && !g_longfired && g_press >= 0) {
             timeout = (int)((0.5 - (now() - g_tdown)) * 1000) + 1;
             if (timeout < 1) timeout = 1;
+        }
+        if (g_dim >= 0 && !g_azdrag) {           /* wake up to lift the darkness */
+            int left = (int)((g_dim_until - now()) * 1000) + 1;
+            if (left < 1) left = 1;
+            if (timeout < 0 || left < timeout) timeout = left;
         }
         int fd, events;
         void *data;
@@ -1100,6 +1230,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_stop, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
     g_edge_on = 1; g_edge_px = -1;
+    g_az_on = 1; g_azdrag = 0; g_dim = -1;
     atomic_store(&a_labelw, 0);
 
     ANativeActivityCallbacks *c = a->callbacks;
