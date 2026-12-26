@@ -14,7 +14,7 @@ declare -A SYMS=(
   [dl]="dlopen dlsym"
   [m]="expf"
   [log]="__android_log_print"
-  [android]="ALooper_prepare ALooper_pollOnce ALooper_wake ANativeWindow_setBuffersGeometry ANativeWindow_lock ANativeWindow_unlockAndPost ANativeWindow_getWidth ANativeWindow_getHeight AInputQueue_attachLooper AInputQueue_detachLooper AInputQueue_getEvent AInputQueue_preDispatchEvent AInputQueue_finishEvent AInputEvent_getType AKeyEvent_getKeyCode AKeyEvent_getAction AMotionEvent_getAction AMotionEvent_getEventTime AMotionEvent_getX AMotionEvent_getY AMotionEvent_getAxisValue"
+  [android]="ANativeActivity_setWindowFormat ANativeActivity_setWindowFlags ALooper_prepare ALooper_pollOnce ALooper_wake ANativeWindow_setBuffersGeometry ANativeWindow_lock ANativeWindow_unlockAndPost ANativeWindow_getWidth ANativeWindow_getHeight AInputQueue_attachLooper AInputQueue_detachLooper AInputQueue_getEvent AInputQueue_preDispatchEvent AInputQueue_finishEvent AInputEvent_getType AKeyEvent_getKeyCode AKeyEvent_getAction AMotionEvent_getAction AMotionEvent_getEventTime AMotionEvent_getX AMotionEvent_getY AMotionEvent_getAxisValue"
   [jnigraphics]="AndroidBitmap_getInfo AndroidBitmap_lockPixels AndroidBitmap_unlockPixels"
 )
 
@@ -53,6 +53,6 @@ KS="$ROOT/signing.keystore"
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass appdrawer -keypass appdrawer \
   -alias appdrawer -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=mrgemstar"
 apksigner sign --ks "$KS" --ks-pass pass:appdrawer --key-pass pass:appdrawer \
-  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc15.apk" "$OUT/aligned.apk"
-apksigner verify "$OUT/appdrawer-1.0.0.0-rc15.apk"
-echo "Built $OUT/appdrawer-1.0.0.0-rc15.apk"
+  --ks-key-alias appdrawer --out "$OUT/appdrawer-1.0.0.0-rc16.apk" "$OUT/aligned.apk"
+apksigner verify "$OUT/appdrawer-1.0.0.0-rc16.apk"
+echo "Built $OUT/appdrawer-1.0.0.0-rc16.apk"

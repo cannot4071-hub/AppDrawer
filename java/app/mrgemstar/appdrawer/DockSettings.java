@@ -81,6 +81,12 @@ public class DockSettings extends Activity {
         handleSettings();
         hideSettings();
         edgeSettings();
+        onOff("Use wallpaper", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("wallpaper", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("wallpaper", on).apply();
+                    }
+                });
     }
 
     /* Handle size in pixels. Default width is the original 5dp; height runs from 80dp to 1.5x. */

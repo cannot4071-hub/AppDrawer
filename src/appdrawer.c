@@ -51,6 +51,7 @@ static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
 static int g_edge;                             /* width of each side strip, pixels */
+static int g_wall;                             /* show the system wallpaper; off by default */
 static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
@@ -611,7 +612,7 @@ static inline uint32_t over(uint32_t s, uint32_t d) {
     uint32_t a = s >> 24;
     if (a == 255) return s;
     if (a == 0) return d;
-    uint32_t ia = 255 - a, out = 0xff000000u;
+    uint32_t ia = 255 - a, out = (a + ((d >> 24) * ia + 127) / 255) << 24;
     for (int sh = 0; sh < 24; sh += 8) {
         uint32_t t = ((d >> sh) & 255) * ia + 128;
         uint32_t c = ((s >> sh) & 255) + ((t + (t >> 8)) >> 8);
@@ -660,12 +661,12 @@ static void highlight(const ANativeWindow_Buffer *b, int x, int y, int w, int h,
     }
 }
 
-/* solid black over rows [from, to) */
+/* empty rows [from, to): see-through with the wallpaper on, else opaque black */
 static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
     if (from < 0) from = 0;
     if (to > b->height) to = b->height;
     for (int y = from; y < to; y++) {
-        uint32_t c = 0xff000000u;
+        uint32_t c = g_wall ? 0 : 0xff000000u;
         uint32_t *d = (uint32_t *)b->bits + (size_t)y * b->stride;
         for (int x = 0; x < b->width; x++) d[x] = c;
     }
@@ -683,7 +684,7 @@ static void darken(const ANativeWindow_Buffer *b, int x, int y, int w, int h) {
     for (int py = y < 0 ? 0 : y; py < y + h && py < b->height; py++) {
         uint32_t *d = (uint32_t *)b->bits + (size_t)py * b->stride;
         for (int px = x < 0 ? 0 : x; px < x + w && px < b->width; px++)
-            d[px] = 0xff000000u | ((d[px] >> 2) & 0x003f3f3fu);
+            d[px] = ((192 + (d[px] >> 26)) << 24) | ((d[px] >> 2) & 0x003f3f3fu);
     }
 }
 
@@ -1042,7 +1043,7 @@ static void service(void) {
 
     if (w != g_win) {
         g_win = w;
-        if (w) ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBA_8888);
+        if (w) ANativeWindow_setBuffersGeometry(w, 0, 0, g_wall ? 1 : 2);
         g_dirty = 1;
         atomic_store(&a_win, w);
     }
@@ -1090,6 +1091,13 @@ static void start_dock(const char *action) {
     (*E)->PopLocalFrame(E, NULL);
 }
 
+static void apply_wallpaper(void) {
+    ANativeActivity_setWindowFormat(g_act, g_wall ? 1 : 2);
+    ANativeActivity_setWindowFlags(g_act, g_wall ? 0x00100000u : 0, g_wall ? 0 : 0x00100000u);
+    if (g_win) ANativeWindow_setBuffersGeometry(g_win, 0, 0, g_wall ? 1 : 2);
+    g_dirty = 1;
+}
+
 /* The edge settings, written by DockSettings.java. */
 static void read_prefs(void) {
     if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
@@ -1106,6 +1114,9 @@ static void read_prefs(void) {
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("az_on"), 1) != 0;
         int az_h = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("az_h"), (jint)-1);
+        int wall = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("wallpaper"), 0) != 0;
+        if (!jex() && wall != g_wall) { g_wall = wall; apply_wallpaper(); }
         if (!jex() && (on != g_edge_on || px != g_edge_px || az != g_az_on || az_h != g_az_h)) {
             g_edge_on = on; g_edge_px = px; g_az_on = az; g_az_h = az_h; g_dirty = 1;
             g_azdrag = 0; g_dim = -1;
@@ -1254,7 +1265,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_loaded, 0);
     atomic_store(&a_stop, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
-    g_edge_on = 1; g_edge_px = -1;
+    g_edge_on = 1; g_edge_px = -1; g_wall = 0;
     g_az_on = 1; g_az_h = -1; g_azdrag = 0; g_dim = -1;
     atomic_store(&a_labelw, 0);
 

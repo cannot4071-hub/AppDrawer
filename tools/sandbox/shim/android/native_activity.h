@@ -31,3 +31,6 @@ typedef struct ANativeActivity {
     AAssetManager *assetManager;
     const char *obbPath;
 } ANativeActivity;
+
+void ANativeActivity_setWindowFormat(ANativeActivity *a, int32_t format);
+void ANativeActivity_setWindowFlags(ANativeActivity *a, uint32_t add, uint32_t remove);

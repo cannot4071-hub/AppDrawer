@@ -92,3 +92,4 @@ float AMotionEvent_getAxisValue(const AInputEvent *, int32_t, size_t);
 #define AMOTION_EVENT_ACTION_POINTER_UP 6
 #define AMOTION_EVENT_ACTION_POINTER_INDEX_MASK 0xff00
 #define AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT 8
+
