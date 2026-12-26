@@ -49,8 +49,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api-level: 21, arch: x86 }      # Android 5.0, 32-bit
-          - { api-level: 22, arch: x86 }      # Android 5.1, 32-bit
+          - { api-level: 21, arch: x86_64 }   # Android 5.0
+          - { api-level: 22, arch: x86_64 }   # Android 5.1
           - { api-level: 26, arch: x86_64 }   # Android 8.0
           - { api-level: 34, arch: x86_64 }   # Android 14
     steps:
