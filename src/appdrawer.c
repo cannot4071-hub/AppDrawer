@@ -34,6 +34,7 @@
 #define EDGE_DP 32            /* default width of each scroll strip */
 #define EDGE_OFF_PX 20        /* the dead strip used when the setting is off */
 #define KEEP_ROWS 4           /* rows rendered ahead of, and kept behind, the screen */
+#define GC_EVERY 8            /* APKs opened between clean-ups */
 #define KEEP_ROWS_UNLOAD 1    /* the same with "Unload off-screen icons": just enough to scroll into */
 #define SELF_PKG "app.mrgemstar.appdrawer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
@@ -143,8 +144,8 @@ static double now(void) {
 /* ---------- JNI ---------- */
 static struct {
     jmethodID getPM, getRes, startActivity;
-    jclass IconStyle;
-    jmethodID style;
+    jclass IconStyle, Cache;
+    jmethodID style, cacheLabel, cacheOpened, cacheLoad, cacheSave;
     jclass Intent, Uri, TextUtils;
     jmethodID intentNew, addCategory, setClassName, addFlags, setData, uriParse;
     jmethodID queryActivities, listSize, listGet;
@@ -286,6 +287,19 @@ static void init_jni(void) {
                        "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)V");
     }
 
+    jobject cache = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;"), STR("app.mrgemstar.appdrawer.IconCache"));
+    if (!jex() && cache) {
+        j.Cache = global(cache);
+        j.cacheLabel = smid(j.Cache, "label", "(Landroid/content/Context;"
+                            "Landroid/content/pm/ResolveInfo;)Ljava/lang/String;");
+        j.cacheOpened = smid(j.Cache, "opened", "()Z");
+        j.cacheLoad = smid(j.Cache, "load", "(Landroid/content/Context;"
+                           "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)Z");
+        j.cacheSave = smid(j.Cache, "save", "(Landroid/content/Context;"
+                           "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)V");
+    }
+
     jclass TextPaint = cls("android/text/TextPaint");
     j.paint = global((*E)->NewObject(E, TextPaint, mid(TextPaint, "<init>", "(I)V"), 1 /* ANTI_ALIAS */));
     VOID(j.paint, mid(TextPaint, "setColor", "(I)V"), (jint)-1);
@@ -341,8 +355,14 @@ static App *query_apps(int *out_n) {
             int self = !strcmp(pkg, SELF_PKG) && !strcmp(name, "android.app.NativeActivity");
             free(name);
             if (!self) {   /* hide the drawer itself, keep the Smart Dock icon */
-                jobject lab = OBJ(ri, j.loadLabel, j.pm);
-                jstring labs = (!jex() && lab) ? OBJ(lab, j.toString) : NULL;
+                jstring labs = NULL;
+                if (j.Cache) {
+                    labs = (*E)->CallStaticObjectMethod(E, j.Cache, j.cacheLabel, g_act->clazz, ri);
+                    if (jex()) labs = NULL;
+                } else {
+                    jobject lab = OBJ(ri, j.loadLabel, j.pm);
+                    if (!jex() && lab) labs = OBJ(lab, j.toString);
+                }
                 a[n].pkg = pkg;
                 a[n].cls = dup_jstr((*E)->GetObjectField(E, ai, j.name));
                 a[n].label = dup_jstr(labs);
@@ -412,30 +432,44 @@ static void draw_layer(JNIEnv *E, jobject d, int inset) {
     jex();
 }
 
-static void render_app(JNIEnv *E, jobject ri, uint32_t **icon, uint8_t **text) {
-    if ((*E)->PushLocalFrame(E, 32)) { jex(); return; }
-    jobject d = own_icon(E, ri);
-    if (d) {
-        VOID(j.iconBmp, j.erase, (jint)0);
-        if (j.Adaptive && (*E)->IsInstanceOf(E, d, j.Adaptive)) {
-            /* draw the two square layers ourselves, so no mask is applied;
-             * the visible area is the middle 72 of 108 units */
-            jobject bg = OBJ(d, j.getBg);
-            jex();
-            draw_layer(E, bg, g_icon / 4);
-            jobject fg = OBJ(d, j.getFg);
-            jex();
-            draw_layer(E, fg, g_icon / 4);
-        } else {
-            draw_layer(E, d, 0);
-        }
-        if (j.IconStyle && atomic_load(&a_styled)) {   /* don't cross into Java for nothing */
-            (*E)->CallStaticVoidMethod(E, j.IconStyle, j.style, g_act->clazz, ri, j.iconBmp);
-            jex();
-        }
-        *icon = grab_pixels(E, j.iconBmp, g_icon, g_icon);
+/* Returns 1 if the app's APK had to be opened. The name is already known. */
+static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, uint8_t **text) {
+    if ((*E)->PushLocalFrame(E, 32)) { jex(); return 0; }
+    int saved = 0, opened = 0;
+    if (j.Cache) {
+        saved = (*E)->CallStaticBooleanMethod(E, j.Cache, j.cacheLoad, g_act->clazz, ri, j.iconBmp);
+        if (jex()) saved = 0;
     }
-    jobject lab = OBJ(ri, j.loadLabel, j.pm);
+    if (!saved) {
+        opened = 1;
+        jobject d = own_icon(E, ri);
+        if (d) {
+            VOID(j.iconBmp, j.erase, (jint)0);
+            if (j.Adaptive && (*E)->IsInstanceOf(E, d, j.Adaptive)) {
+                /* draw the two square layers ourselves, so no mask is applied;
+                 * the visible area is the middle 72 of 108 units */
+                jobject bg = OBJ(d, j.getBg);
+                jex();
+                draw_layer(E, bg, g_icon / 4);
+                jobject fg = OBJ(d, j.getFg);
+                jex();
+                draw_layer(E, fg, g_icon / 4);
+            } else {
+                draw_layer(E, d, 0);
+            }
+            if (j.IconStyle && atomic_load(&a_styled)) {   /* don't cross into Java for nothing */
+                (*E)->CallStaticVoidMethod(E, j.IconStyle, j.style, g_act->clazz, ri, j.iconBmp);
+                jex();
+            }
+            if (j.Cache) {
+                (*E)->CallStaticVoidMethod(E, j.Cache, j.cacheSave, g_act->clazz, ri, j.iconBmp);
+                jex();
+            }
+            saved = 1;
+        }
+    }
+    if (saved) *icon = grab_pixels(E, j.iconBmp, g_icon, g_icon);
+    jobject lab = STR(name);
     if (!jex() && lab) {
         jobject cut = (*E)->CallStaticObjectMethod(E, j.TextUtils, j.ellipsize, lab, j.paint,
                                                    (double)(atomic_load(&a_labelw) - 4 * g_density),
@@ -449,6 +483,7 @@ static void render_app(JNIEnv *E, jobject ri, uint32_t **icon, uint8_t **text) {
         }
     }
     (*E)->PopLocalFrame(E, NULL);
+    return opened;
 }
 
 /* ---------- icon loader thread ---------- */
@@ -473,6 +508,14 @@ static int next_wanted(void) {
 
 static void wake(void);
 
+/* Gives freed native pages back to the system (Android 9+). */
+static void release_pages(void) {
+    if (sdk() < 28) return;
+    void *libc = dlopen("libc.so", RTLD_NOW);
+    int (*trim)(int, int) = libc ? (int (*)(int, int))dlsym(libc, "mallopt") : NULL;
+    if (trim) trim(-101 /* M_PURGE */, 0);
+}
+
 /* Frees the other apps' Resources that loading icons pulled in, without waiting for Android. */
 static void collect_garbage(JNIEnv *E) {
     jclass System = (*E)->FindClass(E, "java/lang/System");
@@ -490,21 +533,25 @@ static void *loader_thread(void *arg) {
     JNIEnv *env;
     if ((*vm)->AttachCurrentThread(vm, (void *)&env, NULL) != 0) return NULL;
     atomic_store(&a_loader, ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS));
-    int loaded = 0;
+    int opened = 0;             /* APKs opened since the last clean-up */
     while (!atomic_load(&a_stop)) {
         apps_lock();
         int i = next_wanted();
         jobject ri = NULL;
         uint32_t gen = g_gen;
-        int unload = g_keep == KEEP_ROWS_UNLOAD;
+        char *name = NULL;
         if (i >= 0) {
             g_apps[i].tried = 1;
             ri = (*env)->NewLocalRef(env, g_apps[i].ri);
+            name = strdup(g_apps[i].label);
         }
         apps_unlock();
         if (i < 0) {
-            if (loaded && unload) collect_garbage(env);
-            loaded = 0;
+            if (opened) {                               /* the last, part batch */
+                collect_garbage(env);
+                release_pages();
+                opened = 0;
+            }
             int fd, events;
             void *data;
             ALooper_pollOnce(-1, &fd, &events, &data);
@@ -513,7 +560,7 @@ static void *loader_thread(void *arg) {
         uint32_t *icon = NULL;
         uint8_t *text = NULL;
         if (ri) {
-            render_app(env, ri, &icon, &text);
+            if (name) opened += render_app(env, ri, name, &icon, &text);
             (*env)->DeleteLocalRef(env, ri);
         }
         apps_lock();
@@ -523,8 +570,13 @@ static void *loader_thread(void *arg) {
             if (text) { free(g_apps[i].text); g_apps[i].text = text; text = NULL; }
         }
         apps_unlock();
-        free(icon); free(text);
-        loaded = 1;
+        free(icon); free(text); free(name);
+        /* during a long run too: every other app's APK stays in memory until collected */
+        if (opened >= GC_EVERY) {
+            collect_garbage(env);
+            release_pages();
+            opened = 0;
+        }
         atomic_store(&a_loaded, 1);
         wake();
     }
@@ -1203,11 +1255,7 @@ static void release_memory(void) {
     g_gen++;
     apps_unlock();
     collect_garbage(E);
-    if (sdk() >= 28) {                         /* return freed pages to the system */
-        void *libc = dlopen("libc.so", RTLD_NOW);
-        int (*trim)(int, int) = libc ? (int (*)(int, int))dlsym(libc, "mallopt") : NULL;
-        if (trim) trim(-101 /* M_PURGE */, 0);
-    }
+    release_pages();
 }
 
 /* The fastest refresh rate the screen offers. */
@@ -1310,6 +1358,10 @@ static void refresh_apps(void) {
     int n;
     App *a = query_apps(&n);
     if (!a) return;
+    if (j.Cache) {                              /* new names: let go of those APKs */
+        int opened = (*E)->CallStaticBooleanMethod(E, j.Cache, j.cacheOpened);
+        if (!jex() && opened) { collect_garbage(E); release_pages(); }
+    }
     uint64_t sig = 14695981039346656037ULL;
     for (int i = 0; i < n; i++) sig = hash_str(hash_str(hash_str(sig, a[i].pkg), a[i].cls), a[i].label);
     if (g_apps && sig == g_sig) { free_apps(a, n); return; }

@@ -60,8 +60,7 @@ public class DockSettings extends Activity {
         if (pkg != null) try {
             ImageView icon = new ImageView(this);
             icon.setImageDrawable(Icons.raw(this, pkg, 96));
-            name = getPackageManager().getApplicationLabel(
-                    getPackageManager().getApplicationInfo(pkg, 0)).toString();
+            name = IconCache.label(this, pkg, "", null);
             tile = icon;
         } catch (PackageManager.NameNotFoundException gone) { /* uninstalled: show + */ }
         if (tile == null) tile = text("+", 48);
@@ -490,13 +489,117 @@ public class DockSettings extends Activity {
                 new Switched() {
                     public void to(boolean on) {
                         /* switched on again: set it again */
-                        prefs.edit().putBoolean("bg_auto", on).remove("bg_done").apply();
+                        prefs.edit().putBoolean("bg_auto", on).remove("bg_done").remove("bg_tried").apply();
                         holder.removeAllViews();
                         if (on) addLimit(holder);
                     }
                 });
         page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
         if (toggle.getProgress() == 1) addLimit(holder);
+        onOff("Standard limit while Shizuku is on", prefs.getBoolean("bg_shizuku", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("bg_shizuku", on)
+                                .remove("bg_done").remove("bg_tried").apply();
+                        ProcessLimit.apply(DockSettings.this, null);
+                    }
+                });
+        button("Grant now", new View.OnClickListener() {
+            public void onClick(View v) { Welcome.grantNow(DockSettings.this); }
+        });
+        button("Remove permissions", new View.OnClickListener() {
+            public void onClick(View v) { confirmRemove(); }
+        });
+    }
+
+    /** A black window with white text, like the other menus. Call blackenDialog() once shown. */
+    static AlertDialog.Builder darkDialog(Context c, String title, String message) {
+        TextView t = new TextView(c);
+        t.setId(android.R.id.text1);
+        t.setText(message);
+        t.setTextColor(-1);
+        t.setTextSize(16);
+        int side = (int) (16 * c.getResources().getDisplayMetrics().density);
+        t.setPadding(side, side, side, side);
+        ScrollView scroll = new ScrollView(c);
+        scroll.setBackgroundColor(0xff000000);
+        scroll.addView(t);
+        return new AlertDialog.Builder(c, dialogTheme()).setTitle(title).setView(scroll);
+    }
+
+    static void blackenDialog(AlertDialog dialog) {
+        View scroll = (View) dialog.findViewById(android.R.id.text1).getParent();
+        ((View) scroll.getParent()).setBackgroundColor(0xff000000);
+    }
+
+    private static final int PRESSES = 10;
+
+    /** Taking the permissions away needs ten presses. */
+    private void confirmRemove() {
+        if (ProcessLimit.held(this) == 0) {
+            Toast.makeText(this, "There are no permissions to remove", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String warning = "Remove the process limit, DUMP and usage permissions?\n\nThe limit "
+                + "goes back to standard, and you'd have to grant them again.\n\nPress Remove "
+                + PRESSES + " times to confirm.";
+        final AlertDialog dialog = darkDialog(this, "Remove permissions", warning)
+                .setPositiveButton("Remove", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        dialog.show();
+        blackenDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            private int presses;
+            public void onClick(View v) {
+                if (++presses < PRESSES) {
+                    ((TextView) dialog.findViewById(android.R.id.text1)).setText(
+                            warning + "\n\n(" + presses + " of " + PRESSES + ")");
+                    return;
+                }
+                dialog.dismiss();
+                removePermissions();
+            }
+        });
+    }
+
+    /** Through Shizuku or root; an app can't give these up by itself. */
+    private void removePermissions() {
+        final Context c = getApplicationContext();
+        final String command = "CLASSPATH='" + getPackageCodePath() + "' app_process /system/bin "
+                + ProcessLimit.class.getName() + " -1; " + ProcessLimit.REVOKE;
+        getSharedPreferences("dock", MODE_PRIVATE).edit()
+                .remove("bg_done").remove("bg_tried").apply();
+        new Thread() {
+            @Override public void run() {
+                try { DockService.shell(command); }     /* carries on even if we are restarted */
+                catch (Exception e) { android.util.Log.w("AppDrawer", "revoke", e); }
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (ProcessLimit.held(c) == 0)
+                            Toast.makeText(c, "Permissions removed", Toast.LENGTH_LONG).show();
+                        else removeByPc();
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void removeByPc() {
+        if (isFinishing()) return;
+        final String command = "adb shell \"" + ProcessLimit.REVOKE + "\"";
+        AlertDialog dialog = darkDialog(this, "Couldn't remove them", "Start Shizuku/Shizako and "
+                + "try again, or run this on a PC:\n\n" + command)
+                .setPositiveButton("OK", null)
+                .setNeutralButton("Copy command", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
+                                ClipData.newPlainText("command", command));
+                    }
+                })
+                .create();
+        dialog.show();
+        blackenDialog(dialog);
     }
 
     private void addLimit(LinearLayout holder) {
@@ -505,8 +608,11 @@ public class DockSettings extends Activity {
         final TextView state = text("", 12);
         final Runnable report = new Runnable() {
             public void run() {
-                state.setText(!ProcessLimit.granted(DockSettings.this) ? "Not allowed yet"
-                        : ProcessLimit.active(DockSettings.this) ? "Set since the last restart"
+                state.setText(ProcessLimit.standard(DockSettings.this)
+                        && ProcessLimit.active(DockSettings.this, -1) ? "Standard limit: Shizuku is on"
+                        : !ProcessLimit.granted(DockSettings.this) ? "Not allowed yet"
+                        : ProcessLimit.active(DockSettings.this, ProcessLimit.chosen(DockSettings.this))
+                        ? "Set since the last restart"
                         : "Not set yet");
             }
         };
@@ -526,14 +632,6 @@ public class DockSettings extends Activity {
         holder.addView(value);
         holder.addView(lockable(bar, "bg_limit"), new LinearLayout.LayoutParams(-1, -2));
         holder.addView(state);
-        if (!ProcessLimit.granted(this)) {
-            Button how = new Button(this);
-            how.setText("How to allow it");
-            how.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { Welcome.show(DockSettings.this); }
-            });
-            holder.addView(how, new LinearLayout.LayoutParams(-1, -2));
-        }
         report.run();
         ProcessLimit.apply(this, report);
     }
@@ -630,12 +728,18 @@ public class DockSettings extends Activity {
         final PackageManager pm = getPackageManager();
         final List<ResolveInfo> apps = pm.queryIntentActivities(
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
-        Collections.sort(apps, new ResolveInfo.DisplayNameComparator(pm));
+        final Map<ResolveInfo, String> labels = new HashMap<ResolveInfo, String>();
+        for (ResolveInfo app : apps) labels.put(app, IconCache.label(this, app));
+        Collections.sort(apps, new Comparator<ResolveInfo>() {
+            public int compare(ResolveInfo a, ResolveInfo b) {
+                return labels.get(a).compareToIgnoreCase(labels.get(b));
+            }
+        });
         for (int i = apps.size() - 1; i >= 0; i--)
             if (apps.get(i).activityInfo.packageName.equals(getPackageName())) apps.remove(i);
         CharSequence[] names = new CharSequence[apps.size() + 1];
         names[0] = "None";
-        for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).loadLabel(pm);
+        for (int i = 0; i < apps.size(); i++) names[i + 1] = labels.get(apps.get(i));
         final AlertDialog.Builder dialog = new AlertDialog.Builder(this, dialogTheme());
         final Map<Integer, Drawable> icons = new HashMap<Integer, Drawable>();  /* dies with the list */
         ListAdapter rows = new ArrayAdapter<CharSequence>(dialog.getContext(),
@@ -667,6 +771,9 @@ public class DockSettings extends Activity {
                     }
                 }).show();
         blacken(shown);
+        shown.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface d) { System.gc(); }   /* the icons' APKs */
+        });
     }
 
     /** White rows on black, including the frame around the list. For every list dialog. */

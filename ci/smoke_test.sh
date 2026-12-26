@@ -8,9 +8,16 @@ adb logcat -c || true     # some emulator images refuse; old lines in the log do
 adb shell am start -W -n "$PKG/android.app.NativeActivity"
 sleep 10
 # a fresh install shows the how-to window once; close it
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null || true
-ok=$(adb shell cat /sdcard/ui.xml | grep -o 'text="OK"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
-[ -n "$ok" ] || { echo "No first-launch window"; adb exec-out screencap -p > test-output/welcome.png; exit 1; }
+ok=""
+for attempt in 1 2 3 4 5 6; do            # the dump can fail on old images: retry
+  adb shell rm -f /data/local/tmp/ui.xml || true
+  adb shell uiautomator dump /data/local/tmp/ui.xml || true
+  xml=$(adb shell cat /data/local/tmp/ui.xml || true)
+  ok=$(echo "$xml" | grep -o 'text="OK"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
+  [ -n "$ok" ] && break
+  sleep 3
+done
+[ -n "$ok" ] || { echo "No first-launch window"; adb exec-out screencap -p > test-output/welcome.png; echo "$xml" > test-output/welcome-ui.xml; exit 1; }
 read -r x1 y1 x2 y2 <<< "$ok"
 adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
 sleep 2
@@ -87,3 +94,4 @@ fi
 echo "Smoke test passed"
 bash ci/feature_test.sh
 bash ci/limit_test.sh
+bash ci/dock_list_test.sh

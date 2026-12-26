@@ -36,6 +36,8 @@ public class DockService extends Service {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Map<String, App> cache = new HashMap<String, App>();   /* worker thread only */
     private List<App> running = new ArrayList<App>();                     /* UI thread only */
+    private static final String ALLOW = "Tap to allow";   /* opens "Usage access" */
+    private volatile boolean recentOnly;                 /* the list is by usage, not processes */
     private String note = "Loading\u2026";
 
     private boolean touching, busy;
@@ -107,6 +109,27 @@ public class DockService extends Service {
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
+
+    /* Shizuku starting, stopping or being allowed can change which process limit is wanted. */
+    private final Shizuku.OnBinderReceivedListener shizukuOn = new Shizuku.OnBinderReceivedListener() {
+        public void onBinderReceived() { ProcessLimit.apply(DockService.this, null); }
+    };
+    private final Shizuku.OnBinderDeadListener shizukuOff = new Shizuku.OnBinderDeadListener() {
+        public void onBinderDead() { ProcessLimit.apply(DockService.this, null); }
+    };
+    private final Shizuku.OnRequestPermissionResultListener shizukuAllowed =
+            new Shizuku.OnRequestPermissionResultListener() {
+                public void onRequestPermissionResult(int code, int result) {
+                    ProcessLimit.apply(DockService.this, null);
+                }
+            };
+
+    @Override public void onCreate() {
+        super.onCreate();
+        Shizuku.addBinderReceivedListenerSticky(shizukuOn);
+        Shizuku.addBinderDeadListener(shizukuOff);
+        Shizuku.addRequestPermissionResultListener(shizukuAllowed);
+    }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
         String action = i == null ? null : i.getAction();   /* sent by the launcher */
@@ -239,6 +262,9 @@ public class DockService extends Service {
 
     @Override public void onDestroy() {
         on = false;
+        Shizuku.removeBinderReceivedListener(shizukuOn);
+        Shizuku.removeBinderDeadListener(shizukuOff);
+        Shizuku.removeRequestPermissionResultListener(shizukuAllowed);
         ui.removeCallbacks(poll);
         removePanel();
         ui.removeCallbacks(hide);
@@ -533,7 +559,22 @@ public class DockService extends Service {
     private void fill() {
         if (list == null) return;
         list.removeAllViews();
-        if (running.isEmpty()) list.addView(label(note, 11));
+        if (recentOnly && !running.isEmpty()) list.addView(label("Recent", 10));
+        if (running.isEmpty()) {
+            TextView message = label(note, 11);
+            if (note.equals(ALLOW)) message.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    closePanel();
+                    try {
+                        startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    } catch (ActivityNotFoundException missing) {
+                        Welcome.show(DockService.this);
+                    }
+                }
+            });
+            list.addView(message);
+        }
         for (App a : running) addApp(a);
     }
 
@@ -677,14 +718,84 @@ public class DockService extends Service {
             String[] columns = line.trim().split("\\s+");     /* old ps: the name is last */
             alive.add(columns[columns.length - 1].split(":")[0]);
         }
+        return recents(shell("dumpsys activity recents"), alive);
+    }
 
+    private boolean allowed(String permission) {
+        return checkCallingOrSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** The same list without Shizuku, once DUMP and usage stats are granted with "pm grant". */
+    private Set<String> backgroundAppsByDump() throws Exception {
+        if (!allowed("android.permission.DUMP") || !allowed("android.permission.PACKAGE_USAGE_STATS"))
+            throw new Exception("not allowed");
+        Pattern process = Pattern.compile("\\*(?:APP|PERS)\\*.*ProcessRecord\\{\\S+ \\d+:([A-Za-z0-9_.]+)");
+        Set<String> alive = new HashSet<String>();
+        for (String line : dumpsys("processes")) {
+            Matcher m = process.matcher(line);
+            if (m.find()) alive.add(m.group(1));
+        }
+        if (alive.isEmpty()) throw new Exception("no processes listed");
+        return recents(dumpsys("recents"), alive);
+    }
+
+    private static List<String> dumpsys(String what) throws Exception {
+        java.lang.Process p = new ProcessBuilder("/system/bin/dumpsys", "activity", what)
+                .redirectErrorStream(true).start();
+        try {
+            List<String> out = read(p.getInputStream());
+            p.waitFor();
+            return out;
+        } finally {
+            p.destroy();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean usageAccess() {
+        int mode = ((AppOpsManager) getSystemService(APP_OPS_SERVICE))
+                .checkOpNoThrow("android:get_usage_stats", android.os.Process.myUid(), getPackageName());
+        return mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT
+                && allowed("android.permission.PACKAGE_USAGE_STATS");
+    }
+
+    /**
+     * With only "Usage access" (no PC needed): apps opened since the restart and not force
+     * stopped since. Android may have closed some of them; an app can't tell.
+     */
+    @SuppressWarnings("deprecation")
+    private Set<String> recentlyUsed() throws Exception {
+        if (!usageAccess()) throw new Exception("not allowed");
+        long now = System.currentTimeMillis();
+        android.app.usage.UsageEvents events = ((android.app.usage.UsageStatsManager)
+                getSystemService("usagestats")).queryEvents(now - SystemClock.elapsedRealtime(), now);
+        List<String> order = new ArrayList<String>();
+        android.app.usage.UsageEvents.Event event = new android.app.usage.UsageEvents.Event();
+        while (events != null && events.getNextEvent(event))
+            if (event.getEventType() == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                order.remove(event.getPackageName());
+                order.add(0, event.getPackageName());          /* newest first */
+            }
+        Set<String> out = new LinkedHashSet<String>();
+        for (String pkg : order)
+            try {
+                if ((getPackageManager().getApplicationInfo(pkg, 0).flags
+                        & ApplicationInfo.FLAG_STOPPED) == 0
+                        && !pkg.equals(getPackageName()) && !pkg.equals("com.android.systemui"))
+                    out.add(pkg);
+            } catch (PackageManager.NameNotFoundException gone) { /* uninstalled */ }
+        return out;
+    }
+
+    /** Those in the Recents list that are also alive. */
+    private Set<String> recents(List<String> dump, Set<String> alive) {
         Pattern start = Pattern.compile("\\* Recent #\\d+:.*");
         Pattern affinity = Pattern.compile("\\b[AI]=(?:\\d+:)?([A-Za-z0-9_.]+)");
         Pattern component = Pattern.compile("(?:realActivity|mActivityComponent|cmp)=\\{?([A-Za-z0-9_.]+)/");
         List<String> tasks = new ArrayList<String>();
         String found = null;
         boolean exact = false;
-        for (String line : shell("dumpsys activity recents")) {
+        for (String line : dump) {
             if (start.matcher(line.trim()).matches()) {
                 if (found != null) tasks.add(found);
                 Matcher m = affinity.matcher(line);
@@ -728,12 +839,25 @@ public class DockService extends Service {
                 PackageManager pm = getPackageManager();
                 try {
                     Set<String> found;
+                    String how = "shell";
                     try {
                         found = backgroundApps();
-                    } catch (Exception e) {
-                        if (Build.VERSION.SDK_INT >= 24) throw e;
-                        found = runningWithoutShell();
+                    } catch (Exception noShell) {
+                        try {
+                            how = "dumpsys";
+                            found = backgroundAppsByDump();
+                        } catch (Exception noDump) {
+                            if (Build.VERSION.SDK_INT >= 24) {
+                                how = "usage";
+                                found = recentlyUsed();
+                            } else {
+                                how = "processes";
+                                found = runningWithoutShell();
+                            }
+                        }
                     }
+                    android.util.Log.i("AppDrawer", "dock list via " + how + ": " + found.size());
+                    recentOnly = how.equals("usage");
                     int rev = getSharedPreferences("dock", MODE_PRIVATE).getInt("icon_rev", 0);
                     if (rev != iconRev) { cache.clear(); iconRev = rev; }
                     for (String pkg : found) {
@@ -741,10 +865,9 @@ public class DockService extends Service {
                         App a = cache.get(pkg);
                         if (a == null) {
                             if (pm.getLaunchIntentForPackage(pkg) == null) continue;
-                            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
                             a = new App();
                             a.pkg = pkg;
-                            a.name = pm.getApplicationLabel(info).toString();
+                            a.name = IconCache.label(DockService.this, pkg, "", null);
                             a.icon = Icons.raw(DockService.this, pkg, 48);
                             cache.put(pkg, a);
                         }
@@ -752,8 +875,9 @@ public class DockService extends Service {
                         } catch (Exception gone) { /* uninstalled meanwhile: skip it */ }
                     }
                     cache.keySet().retainAll(found);   /* forget apps that are gone */
+                    if (IconCache.opened()) System.gc();
                 } catch (Exception e) {
-                    problem = "Start Shizuku";
+                    problem = ALLOW;
                 }
                 final String message = problem;
                 ui.post(new Runnable() {
