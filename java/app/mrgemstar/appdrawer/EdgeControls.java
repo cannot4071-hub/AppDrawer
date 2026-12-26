@@ -113,7 +113,7 @@ final class EdgeControls extends LinearLayout {
                     if (label.equals("C")) typed.setLength(0);
                     else if (label.equals("\u232b")) {
                         if (typed.length() > 0) typed.setLength(typed.length() - 1);
-                    } else if (typed.length() < 3) typed.append(label);
+                    } else if (typed.length() < String.valueOf(max).length()) typed.append(label);
                     entry.setText((typed.length() == 0 ? "0" : typed.toString()) + " px");
                 }
             });

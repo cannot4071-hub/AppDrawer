@@ -58,6 +58,7 @@ static atomic_int a_labelw;                    /* widest a label may be, pixels 
 #define AZ_DP 24              /* width of the letter bar */
 #define AZ_GAP_PX 10          /* clear space between the bar and the icons */
 #define AZ_DIM_S 0.7          /* how long the other apps stay dark */
+static int g_az_h = -1;                        /* chosen bar height, pixels; -1: full */
 static int g_az_on = 1, g_left;                /* g_left: where the grid starts */
 static int g_azdrag, g_az_last = -1, g_dim = -1;   /* letters are 0..25, -1: none */
 static double g_dim_until;
@@ -693,6 +694,10 @@ static void az_span(int height, int *top, int *span) {
     int pad = (int)(12 * g_density);
     *top = g_top + pad;
     *span = height - g_top - g_bot - 2 * pad;
+    if (g_az_h > 0 && g_az_h < *span) {          /* shorter bar: keep it centred */
+        *top += (*span - g_az_h) / 2;
+        *span = g_az_h;
+    }
     if (*span < 26) *span = 26;
 }
 
@@ -853,7 +858,10 @@ static void on_motion(AInputEvent *ev) {
 
     switch (action) {
     case AMOTION_EVENT_ACTION_DOWN:
-        if (g_az_on && x < AZ_DP * g_density) {
+        int az_top = 0, az_len = 0;
+        if (g_az_on) az_span(g_H, &az_top, &az_len);
+        /* above or below the letters the strip still scrolls */
+        if (g_az_on && x < AZ_DP * g_density && y >= az_top && y < az_top + az_len) {
             g_azdrag = 1; g_az_last = -1; g_vel = 0; g_touching = 0; g_press = -1;
             az_jump(y);
             g_dirty = 1;
@@ -1082,8 +1090,10 @@ static void read_prefs(void) {
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("edge_px"), (jint)-1);
         int az = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("az_on"), 1) != 0;
-        if (!jex() && (on != g_edge_on || px != g_edge_px || az != g_az_on)) {
-            g_edge_on = on; g_edge_px = px; g_az_on = az; g_dirty = 1;
+        int az_h = (*E)->CallIntMethod(E, prefs,
+            mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("az_h"), (jint)-1);
+        if (!jex() && (on != g_edge_on || px != g_edge_px || az != g_az_on || az_h != g_az_h)) {
+            g_edge_on = on; g_edge_px = px; g_az_on = az; g_az_h = az_h; g_dirty = 1;
             g_azdrag = 0; g_dim = -1;
         }
     }
@@ -1230,7 +1240,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_stop, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
     g_edge_on = 1; g_edge_px = -1;
-    g_az_on = 1; g_azdrag = 0; g_dim = -1;
+    g_az_on = 1; g_az_h = -1; g_azdrag = 0; g_dim = -1;
     atomic_store(&a_labelw, 0);
 
     ANativeActivityCallbacks *c = a->callbacks;

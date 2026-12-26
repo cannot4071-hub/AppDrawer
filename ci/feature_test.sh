@@ -99,26 +99,50 @@ adb shell wm size reset
 H=$((H * 2))
 adb shell am start -W -n "$PKG/.DockIcon" > /dev/null; sleep 3
 bounds=""
-for attempt in 1 2 3 4 5; do
-  adb shell uiautomator dump /sdcard/ui.xml > /dev/null || true
-  bounds=$(adb shell cat /sdcard/ui.xml | grep -o 'text="A-Z bar"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
+for attempt in 1 2 3 4 5 6 7 8; do
+  adb shell rm -f /data/local/tmp/ui.xml || true
+  adb shell uiautomator dump /data/local/tmp/ui.xml || true
+  xml=$(adb shell cat /data/local/tmp/ui.xml || true)
+  bounds=$(echo "$xml" | grep -o 'text="A-Z bar"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
   [ -n "$bounds" ] && break
-  adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 2)) 400; sleep 2
+  if [[ "$xml" != *"<hierarchy"* ]]; then
+    sleep 3                                  # the dump failed: retry without scrolling
+  elif [ "$attempt" -le 4 ]; then
+    adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 2)) 400; sleep 2
+  else
+    adb shell input swipe $((W / 2)) $((H / 4)) $((W / 2)) $((H * 3 / 4)) 200; sleep 2
+  fi
 done
 if [ -z "$bounds" ]; then
   fail "no A-Z bar switch in Dock Settings"
+  adb exec-out screencap -p > test-output/settings.png || true
+  echo "$xml" > test-output/settings-ui.xml
 else
   read -r x1 y1 x2 y2 <<< "$bounds"
   adb shell input tap $((x2 + $(dp 20))) $(((y1 + y2) / 2)); sleep 2   # left end of the slider: OFF
   fresh
-  log=$(adb logcat -d -s AppDrawer:I || true)
-  if [[ "$log" == *"az top="* ]]; then
+  # Old images can refuse "logcat -c", so only count lines from the process running now.
+  info=$(adb shell dumpsys meminfo "$PKG")
+  pid=$(echo "$info" | grep -o 'MEMINFO in pid [0-9]*' | grep -o '[0-9]*$' || true)
+  adb logcat -d -v brief -s AppDrawer:I > test-output/az-off-log.txt || true
+  adb exec-out screencap -p > test-output/az-off.png || true
+  if [ -z "$pid" ]; then
+    fail "the launcher is not running after switching A-Z off"
+  elif grep -qE "AppDrawer *\( *$pid\): az top=" test-output/az-off-log.txt; then
     fail "the A-Z bar is still drawn after switching it off"
   else
     pass "the A-Z bar can be switched off"
   fi
-  pss=$(adb shell dumpsys meminfo "$PKG" | awk '$1 == "TOTAL" && !kb { kb = ($2 == "PSS:") ? $3 : $2 } END { print kb }')
-  echo "launcher, A-Z off: ${pss} KB" | tee -a test-output/ram.txt
+  sleep 10                                   # startup memory is not what we judge
+  samples=""
+  for second in $(seq 1 15); do
+    info=$(adb shell dumpsys meminfo "$PKG")
+    samples+="$(echo "$info" | awk '$1 == "TOTAL" && !kb { kb = ($2 == "PSS:") ? $3 : $2 } END { print kb }')"$'\n'
+    sleep 1
+  done
+  echo "$info" > test-output/az-off-meminfo.txt
+  pss=$(printf '%s' "$samples" | sort -n | sed -n 8p)
+  echo "launcher, A-Z off: median ${pss} KB" | tee -a test-output/ram.txt
   [ "${pss:-999999}" -le $((27 * 1024)) ] && pass "RAM within limit with A-Z off" || fail "RAM over limit with A-Z off"
 fi
 

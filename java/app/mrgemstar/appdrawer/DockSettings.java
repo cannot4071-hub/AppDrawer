@@ -70,12 +70,7 @@ public class DockSettings extends Activity {
         page.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
         page.addView(text(name, 14));
         setup();
-        onOff("A-Z bar", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("az_on", true),
-                new Switched() {            /* the launcher reads it when it comes back */
-                    public void to(boolean on) {
-                        getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("az_on", on).apply();
-                    }
-                });
+        azSettings();
         onOff("Classic dock style", classic(this), new Switched() {
             public void to(boolean on) {
                 getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("classic", on).apply();
@@ -153,6 +148,29 @@ public class DockSettings extends Activity {
         line.addView(state, new LinearLayout.LayoutParams(dp(56), -2));
         page.addView(line, new LinearLayout.LayoutParams(-1, -2));
         return toggle;
+    }
+
+    /** A-Z bar on/off, and its height. The launcher reads both when it comes back. */
+    private void azSettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        final SeekBar toggle = onOff("A-Z bar", prefs.getBoolean("az_on", true), new Switched() {
+            public void to(boolean on) {
+                prefs.edit().putBoolean("az_on", on).apply();
+                holder.removeAllViews();
+                if (on) addAzHeight(holder);
+            }
+        });
+        page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
+        if (toggle.getProgress() == 1) addAzHeight(holder);
+    }
+
+    private void addAzHeight(LinearLayout holder) {
+        int screen = getResources().getDisplayMetrics().heightPixels;
+        holder.addView(text("A-Z bar height", 16));
+        holder.addView(new EdgeControls(this, "az_h", Math.min(dp(208), screen), screen, screen,
+                screen, null), new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** The slider and keypad live in EdgeControls, which is only created while this is on. */
