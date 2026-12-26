@@ -17,6 +17,7 @@ public class DockSetup extends Activity {
         super.onCreate(b);
         if (allowed(this)) startService(new Intent(this, DockService.class));
         startActivity(new Intent(this, DockSettings.class));
+        Welcome.firstLaunch(this);                  /* on top of the settings */
         finish();
     }
 }

@@ -111,6 +111,7 @@ public class DockSettings extends Activity {
         menu.setBackgroundColor(0xff000000);
         LinearLayout main = page;               /* the helpers add to "page": lend them the menu */
         page = menu;
+        limitSettings();
         memorySettings();
         onOff("Restart message",
                 getSharedPreferences("dock", MODE_PRIVATE).getBoolean("bootmsg", true), new Switched() {
@@ -145,14 +146,22 @@ public class DockSettings extends Activity {
         });
     }
 
-    private static final String RESTART = "The device has restarted, if the Shizuku/Shizako "
-            + "service is not turned on, you can't use the app drawer to close apps.\n\n"
-            + "If you don't want to connect to the internet you can always use Developer Options "
-            + "to set \"Background process limit\" to 4 (or 2)! "
-            + "(Set it again after each restart.)";
+    private static String restartText(Context c) {
+        boolean granted = ProcessLimit.granted(c);
+        String limit = !granted ? "Reminder: App Drawer can set \"Background process limit\" for "
+                        + "you after every restart. " + ProcessLimit.HOWTO
+                        + "\n\n(Dock Settings > Debug options has these buttons.)"
+                : c.getSharedPreferences("dock", MODE_PRIVATE).getBoolean("bg_auto", true)
+                        ? "App Drawer sets \"Background process limit\" to "
+                                + ProcessLimit.chosen(c) + " for you."
+                        : "Turn on Debug options > \"Auto-set process limit\" to have it set for you.";
+        if (Build.VERSION.SDK_INT < 34) return "The device has restarted.\n\n" + limit;
+        return "The device has restarted, if the Shizuku/Shizako service is not turned on, you "
+                + "can't use the app drawer to close apps.\n\n" + limit;
+    }
 
     static AlertDialog restartMessage(AlertDialog.Builder builder) {
-        return builder.setMessage(RESTART + "\n\nPress OK 3 times to close.")
+        return builder.setMessage(restartText(builder.getContext()) + "\n\nPress OK 3 times to close.")
                 .setCancelable(false)
                 .setPositiveButton("OK", null)
                 .setNegativeButton("Open Developer Options", null)
@@ -167,7 +176,7 @@ public class DockSettings extends Activity {
             private int presses;
             public void onClick(View v) {
                 if (++presses < 3) {
-                    dialog.setMessage(RESTART + "\n\nPress OK 3 times to close ("
+                    dialog.setMessage(restartText(dialog.getContext()) + "\n\nPress OK 3 times to close ("
                             + presses + " of 3).");
                     return;
                 }
@@ -238,38 +247,34 @@ public class DockSettings extends Activity {
         void to(boolean on);
     }
 
-    /** A padlock that holds a slider still, so scrolling past can't change it. Remembered. */
-    static Button lock(final SeekBar bar, String name) {
+    /** A red/green light that holds a slider still, so scrolling past can't change it. Remembered. */
+    static View lock(final SeekBar bar, String name) {
         Context c = bar.getContext();
         final SharedPreferences prefs = c.getSharedPreferences("dock", MODE_PRIVATE);
         final String key = "lock_" + name;
-        final Button b = new Button(c);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(0, 0, 0, 0);
+        final LockLed led = new LockLed(c);
         final Runnable look = new Runnable() {
             public void run() {
                 boolean locked = prefs.getBoolean(key, false);
                 bar.setEnabled(!locked);
-                b.setText(locked ? "\uD83D\uDD12" : "\uD83D\uDD13");       /* closed, open */
-                b.setContentDescription(locked ? "Locked" : "Unlocked");
+                led.show(locked);
             }
         };
-        b.setOnClickListener(new View.OnClickListener() {
+        led.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 prefs.edit().putBoolean(key, !prefs.getBoolean(key, false)).apply();
                 look.run();
             }
         });
         look.run();
-        return b;
+        return led;
     }
 
     static int lockWidth(Context c) {
         return (int) (48 * c.getResources().getDisplayMetrics().density);
     }
 
-    /** A full-width slider with its padlock to the right. */
+    /** A full-width slider with its lock light at the right edge. */
     static LinearLayout lockable(SeekBar bar, String name) {
         Context c = bar.getContext();
         LinearLayout line = new LinearLayout(c);
@@ -282,9 +287,11 @@ public class DockSettings extends Activity {
     /** On/off as a two-position slider, coloured like the size slider. */
     private SeekBar onOff(String title, boolean on, final Switched action) {
         LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER);
+        line.setGravity(Gravity.CENTER_VERTICAL);
         line.setPadding(0, dp(16), 0, 0);
-        line.addView(text(title, 16), new LinearLayout.LayoutParams(-2, -2, 1f));  /* may wrap */
+        TextView name = text(title, 16);
+        name.setGravity(Gravity.LEFT);
+        line.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));             /* may wrap */
         SeekBar toggle = new SeekBar(this);
         toggle.setMax(1);                                /* 0 is off, 1 is on */
         toggle.setProgress(on ? 1 : 0);
@@ -472,6 +479,63 @@ public class DockSettings extends Activity {
         });
         page.addView(value);
         page.addView(lockable(bar, "fps"), new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** "Background process limit", set again by the app after each restart. */
+    private void limitSettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        final SeekBar toggle = onOff("Auto-set process limit", prefs.getBoolean("bg_auto", true),
+                new Switched() {
+                    public void to(boolean on) {
+                        /* switched on again: set it again */
+                        prefs.edit().putBoolean("bg_auto", on).remove("bg_done").apply();
+                        holder.removeAllViews();
+                        if (on) addLimit(holder);
+                    }
+                });
+        page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
+        if (toggle.getProgress() == 1) addLimit(holder);
+    }
+
+    private void addLimit(LinearLayout holder) {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final TextView value = text("Background process limit: " + ProcessLimit.chosen(this), 16);
+        final TextView state = text("", 12);
+        final Runnable report = new Runnable() {
+            public void run() {
+                state.setText(!ProcessLimit.granted(DockSettings.this) ? "Not allowed yet"
+                        : ProcessLimit.active(DockSettings.this) ? "Set since the last restart"
+                        : "Not set yet");
+            }
+        };
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(4);                                   /* 0 to 4, as in Developer Options */
+        bar.setProgress(ProcessLimit.chosen(this));
+        bar.setPadding(dp(32), dp(12), dp(32), dp(12));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefs.edit().putInt("bg_limit", progress).apply();
+                value.setText("Background process limit: " + progress);
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { ProcessLimit.apply(DockSettings.this, report); }
+        });
+        holder.addView(value);
+        holder.addView(lockable(bar, "bg_limit"), new LinearLayout.LayoutParams(-1, -2));
+        holder.addView(state);
+        if (!ProcessLimit.granted(this)) {
+            Button how = new Button(this);
+            how.setText("How to allow it");
+            how.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { Welcome.show(DockSettings.this); }
+            });
+            holder.addView(how, new LinearLayout.LayoutParams(-1, -2));
+        }
+        report.run();
+        ProcessLimit.apply(this, report);
     }
 
     /** Off by default; the interval slider only exists while it is on. */

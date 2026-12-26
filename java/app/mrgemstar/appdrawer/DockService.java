@@ -109,7 +109,14 @@ public class DockService extends Service {
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
-        if (!DockSetup.allowed(this)) { stopSelf(); return START_NOT_STICKY; }
+        String action = i == null ? null : i.getAction();   /* sent by the launcher */
+        if ("app.mrgemstar.appdrawer.DOCK".equals(action)) Welcome.firstLaunch(this);
+        ProcessLimit.apply(this, null);                     /* needs no overlay permission */
+        if (!DockSetup.allowed(this)) {
+            if ("app.mrgemstar.appdrawer.DOCK".equals(action)) remindWithoutOverlay();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -129,7 +136,6 @@ public class DockService extends Service {
         }
         switchRenderer();
         styleHandle();                  /* again each start: the setting may have changed */
-        String action = i == null ? null : i.getAction();   /* sent by the launcher */
         if ("app.mrgemstar.appdrawer.DOCK".equals(action)) {
             atHome = true;
             /* back home: the message may return (not for the focus blip as it closes) */
@@ -178,19 +184,20 @@ public class DockService extends Service {
     private AlertDialog notice;
     private long snoozedAt, snoozedUntil;      /* after "Open Developer Options" */
 
-    /** Once per restart, on Android 14+, where apps can't be closed without Shizuku. */
+    /** Once per restart: on Android 14+ always, before that only while the limit isn't allowed. */
     private void showBootNotice() {
-        if (Build.VERSION.SDK_INT < 34 || notice != null) return;
+        if (notice != null) return;
+        if (Build.VERSION.SDK_INT < 34 && ProcessLimit.granted(this)) return;
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
-        final int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        final String boot = ProcessLimit.boot(this);
         if (!prefs.getBoolean("bootmsg", true)) return;     /* switched off in Debug options */
-        if (prefs.getInt("noticed", -1) == boot) return;
+        if (boot.equals(prefs.getString("noticed_boot", ""))) return;
         if (android.os.SystemClock.uptimeMillis() < snoozedUntil) return;
         notice = DockSettings.restartMessage(new AlertDialog.Builder(this, DockSettings.classic(this)
                 ? DockSettings.dialogTheme() : android.R.style.Theme_DeviceDefault_Dialog_Alert));
         notice.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
         DockSettings.showRestartMessage(notice, new Runnable() {
-            public void run() { prefs.edit().putInt("noticed", boot).apply(); }
+            public void run() { prefs.edit().putString("noticed_boot", boot).apply(); }
         }, new Runnable() {
             public void run() {
                 /* out of the way while the setting is changed; it is not marked as read */
@@ -201,6 +208,16 @@ public class DockService extends Service {
                 DockSettings.developerOptions(DockService.this);
             }
         });
+    }
+
+    /** No overlay permission, so no notice over the screen: use the how-to window instead. */
+    private void remindWithoutOverlay() {
+        SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        String boot = ProcessLimit.boot(this);
+        if (ProcessLimit.granted(this) || !prefs.getBoolean("bootmsg", true)
+                || boot.equals(prefs.getString("noticed_boot", ""))) return;
+        prefs.edit().putString("noticed_boot", boot).apply();
+        Welcome.show(this);
     }
 
     /** Under memory pressure, drop the icons; the next opening reloads them. */
@@ -635,7 +652,7 @@ public class DockService extends Service {
     }
 
     /** Runs a command through Shizuku (no root needed), otherwise through su. */
-    private static List<String> shell(String command) throws Exception {
+    static List<String> shell(String command) throws Exception {
         List<String> out;
         int code;
         if (shizukuReady()) {

@@ -7,6 +7,21 @@ adb install -r build/*.apk
 adb logcat -c || true     # some emulator images refuse; old lines in the log do no harm
 adb shell am start -W -n "$PKG/android.app.NativeActivity"
 sleep 10
+# a fresh install shows the how-to window once; close it
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null || true
+ok=$(adb shell cat /sdcard/ui.xml | grep -o 'text="OK"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
+[ -n "$ok" ] || { echo "No first-launch window"; adb exec-out screencap -p > test-output/welcome.png; exit 1; }
+read -r x1 y1 x2 y2 <<< "$ok"
+adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+sleep 2
+# start over, so memory is measured without that window; it must not come back
+adb shell am force-stop "$PKG"
+adb shell am start -W -n "$PKG/android.app.NativeActivity"
+sleep 10
+windows=$(adb shell dumpsys activity activities)
+if grep -qE "ResumedActivity.*$PKG/\.?[a-z.]*Welcome" <<< "$windows"; then
+  echo "The first-launch window came back after a force stop"; exit 1
+fi
 adb shell input swipe 500 1400 500 400 200
 sleep 2
 adb shell input keyevent KEYCODE_BACK
@@ -71,3 +86,4 @@ if [ "$median" -gt "$RAM_LIMIT_KB" ]; then
 fi
 echo "Smoke test passed"
 bash ci/feature_test.sh
+bash ci/limit_test.sh

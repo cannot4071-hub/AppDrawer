@@ -36,10 +36,19 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - After a restart (Android 14+) a message appears. It closes after 3 presses of OK, and has a
   button for Developer Options. "Debug options" > "Preview restart message" shows it any time.
   "Debug options" > "Restart message" switches it off.
-- Every slider and switch has a padlock; lock it to stop accidental changes.
+- Every slider and switch has a light at its right: tap it to lock (red) or unlock (green).
 - Smart Dock: drag the handle at least 40% of the way out. A tap does nothing.
 - Android 5 and 6: the dock lists running apps without Shizuku or root, but can only close them
   in the background (a full force stop still needs root).
+
+## Background process limit
+App Drawer can set it after every restart, without Shizuku or internet, once you allow it:
+
+    adb shell pm grant app.mrgemstar.appdrawer android.permission.SET_PROCESS_LIMIT
+
+(or once through Shizuku, with the button in the first-launch window). Choose 0 to 4 or switch it
+off under "Debug options" > "Auto-set process limit". Switching it off leaves the current limit
+until the next restart. App Drawer must be your home app for it to happen by itself.
 
 ## Set as default
 Install, open it once, then Settings > Apps > Default apps > Home app > App Drawer
@@ -71,5 +80,6 @@ with its ReadMe.txt (both are also packaged in the APK).
 - `.github/workflows/`     build + emulator test on every commit; tags `v*` make a release
 - `ci/smoke_test.sh`       the emulator test: install, open, memory limit, dock starts
 - `ci/feature_test.sh`     dock drag distance, edge taps and edge scrolling (run by the smoke test)
+- `ci/limit_test.sh`       the process limit is set only once the permission is granted
 - `ci/check_apk.sh`        minimum Android version, the four CPU types, v1 signature
 - `tools/sandbox/`         zig build used for the first APK

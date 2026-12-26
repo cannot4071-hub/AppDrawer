@@ -31,7 +31,7 @@ final class EdgeControls extends LinearLayout {
         this.full = full;
         this.changed = changed;
         setOrientation(VERTICAL);
-        setPadding(dp(16), 0, dp(16), dp(24));
+        setPadding(0, 0, 0, dp(24));
         prefs = c.getSharedPreferences("dock", Context.MODE_PRIVATE);
         px = clamp(prefs.getInt(key, fallback));
 
@@ -50,7 +50,7 @@ final class EdgeControls extends LinearLayout {
 
         bar = new SeekBar(c);
         bar.setMax(max - min);
-        bar.setPadding(dp(16), dp(12), dp(16), dp(12));
+        bar.setPadding(dp(32), dp(12), dp(32), dp(12));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
                 if (fromUser) set(progress + min);
