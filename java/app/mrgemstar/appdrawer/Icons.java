@@ -9,6 +9,12 @@ import android.os.Build;
 /** The app's own icon artwork, without the squircle mask, no bigger than it is shown. */
 final class Icons {
     static Drawable raw(Context c, String pkg, int dp) throws PackageManager.NameNotFoundException {
+        BitmapDrawable d = (BitmapDrawable) plain(c, pkg, dp);
+        IconStyle.apply(c, pkg, d.getBitmap());
+        return d;
+    }
+
+    static Drawable plain(Context c, String pkg, int dp) throws PackageManager.NameNotFoundException {
         PackageManager pm = c.getPackageManager();
         ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
         Drawable d = null;

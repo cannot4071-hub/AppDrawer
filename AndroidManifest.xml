@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.mrgemstar.appdrawer"
-    android:versionCode="16"
-    android:versionName="1.0.0.0-rc16">
+    android:versionCode="17"
+    android:versionName="1.0.0.0-rc17">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -59,6 +59,8 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name="app.mrgemstar.appdrawer.DockSettings" android:label="Dock Settings"
             android:exported="false" android:excludeFromRecents="true" />
+        <activity android:name="app.mrgemstar.appdrawer.IconStudio" android:label="Icon shapes"
+            android:exported="false" />
         <!-- DockSetup is listed by the drawer itself; see the filter below -->
         <activity-alias android:name="app.mrgemstar.appdrawer.DockIcon" android:label="Dock Settings"
             android:targetActivity="app.mrgemstar.appdrawer.DockSetup" android:exported="true">

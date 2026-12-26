@@ -81,6 +81,11 @@ public class DockSettings extends Activity {
         handleSettings();
         hideSettings();
         edgeSettings();
+        button("Icon shapes and zoom", new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(DockSettings.this, IconStudio.class));
+            }
+        });
         onOff("Use wallpaper", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("wallpaper", false),
                 new Switched() {
                     public void to(boolean on) {

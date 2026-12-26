@@ -51,6 +51,7 @@ static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
 static int g_edge;                             /* width of each side strip, pixels */
+static int g_rev;                              /* icon style revision */
 static int g_wall;                             /* show the system wallpaper; off by default */
 static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
@@ -132,6 +133,8 @@ static double now(void) {
 /* ---------- JNI ---------- */
 static struct {
     jmethodID getPM, getRes, startActivity;
+    jclass IconStyle;
+    jmethodID style;
     jclass Intent, Uri, TextUtils;
     jmethodID intentNew, addCategory, setClassName, addFlags, setData, uriParse;
     jmethodID queryActivities, listSize, listGet;
@@ -261,6 +264,17 @@ static void init_jni(void) {
     jclass Drawable = cls("android/graphics/drawable/Drawable");
     j.setBounds = mid(Drawable, "setBounds", "(IIII)V");
     j.draw = mid(Drawable, "draw", "(Landroid/graphics/Canvas;)V");
+
+    /* our own class: only the activity's class loader can find it */
+    jobject loader = OBJ(g_act->clazz, mid(cls("android/content/Context"), "getClassLoader",
+                                           "()Ljava/lang/ClassLoader;"));
+    jobject style = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;"), STR("app.mrgemstar.appdrawer.IconStyle"));
+    if (!jex() && style) {
+        j.IconStyle = global(style);
+        j.style = smid(j.IconStyle, "style", "(Landroid/content/Context;"
+                       "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)V");
+    }
 
     jclass TextPaint = cls("android/text/TextPaint");
     j.paint = global((*E)->NewObject(E, TextPaint, mid(TextPaint, "<init>", "(I)V"), 1 /* ANTI_ALIAS */));
@@ -404,6 +418,10 @@ static void render_app(JNIEnv *E, jobject ri, uint32_t **icon, uint8_t **text) {
             draw_layer(E, fg, g_icon / 4);
         } else {
             draw_layer(E, d, 0);
+        }
+        if (j.IconStyle) {
+            (*E)->CallStaticVoidMethod(E, j.IconStyle, j.style, g_act->clazz, ri, j.iconBmp);
+            jex();
         }
         *icon = grab_pixels(E, j.iconBmp, g_icon, g_icon);
     }
@@ -1116,6 +1134,16 @@ static void read_prefs(void) {
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("az_h"), (jint)-1);
         int wall = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("wallpaper"), 0) != 0;
+        int rev = (*E)->CallIntMethod(E, prefs,
+            mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("icon_rev"), (jint)0);
+        if (!jex() && rev != g_rev) {          /* redraw icons, old ones stay until ready */
+            g_rev = rev;
+            apps_lock();
+            for (int i = 0; i < g_napps; i++) g_apps[i].tried = 0;
+            g_gen++;
+            apps_unlock();
+            g_dirty = 1;
+        }
         if (!jex() && wall != g_wall) { g_wall = wall; apply_wallpaper(); }
         if (!jex() && (on != g_edge_on || px != g_edge_px || az != g_az_on || az_h != g_az_h)) {
             g_edge_on = on; g_edge_px = px; g_az_on = az; g_az_h = az_h; g_dirty = 1;

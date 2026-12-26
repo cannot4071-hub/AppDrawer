@@ -39,6 +39,7 @@ public class DockService extends Service {
     private String note = "Loading\u2026";
 
     private boolean touching, busy;
+    private int iconRev;               /* worker thread only */
     private boolean atHome;            /* our launcher is on screen, as it last told us */
     private boolean revealing;         /* this gesture started on the hidden button */
     private final Runnable hide = new Runnable() {
@@ -657,6 +658,8 @@ public class DockService extends Service {
                         if (Build.VERSION.SDK_INT >= 24) throw e;
                         found = runningWithoutShell();
                     }
+                    int rev = getSharedPreferences("dock", MODE_PRIVATE).getInt("icon_rev", 0);
+                    if (rev != iconRev) { cache.clear(); iconRev = rev; }
                     for (String pkg : found) {
                         try {
                         App a = cache.get(pkg);
