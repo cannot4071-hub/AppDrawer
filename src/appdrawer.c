@@ -803,8 +803,10 @@ static void draw_frame(void) {
     int moved = first != g_first_row || r != g_end_row || g_cols != g_row_cols;
     g_first_row = first; g_end_row = r; g_row_cols = g_cols; g_row_dir = g_scroll_dir;
     trim_icons(first, r);
+    /* A settings or app-list change can drop icons without any row moving */
+    int missing = first_missing(first * g_cols, r * g_cols) >= 0;
     apps_unlock();
-    if (moved) wake_loader();
+    if (moved || missing) wake_loader();
     ANativeWindow_unlockAndPost(g_win);
 }
 
