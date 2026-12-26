@@ -1,11 +1,16 @@
-# App Drawer (app.mrgemstar.appdrawer) 1.0.0.0-rc12, versionCode 12
+# App Drawer
 
-A home screen that is only an app grid, written in C (NativeActivity + JNI).
-The Smart Dock is in Java. No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeabi-v7a, x86_64, x86).
+A launcher, which is a simple app grid, written in C (NativeActivity + JNI).
+
+Includes an optional Smart Dock for power users that will uninstall/disable the stock launcher, (is in Java).
+
+No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeabi-v7a, x86_64, x86).
 
 ## Use
-- Tap: open app. Long press: App info. Back: jump to top.
-- The strips along the left and right edges only scroll; touching them never opens an app.
+- Tap to open an app.
+- Long press for app info.
+- Press back key to jump back on top.
+- The strips along the left and right edges only scroll touching them never opens an app.
 - Drawer Settings (app icon): the dock shortcut, and "Edge scroll space" on/off with its width
   (1 to 400 px per side; very large values are limited so one column of icons remains).
 - "Classic dock style" (on by default) gives the Smart Dock an old Android look.
@@ -18,7 +23,8 @@ Install, open it once, then Settings > Apps > Default apps > Home app > App Draw
 (exact menu names differ between phones).
 
 ## Recommendation
-**Uninstall or disable your stock launcher.** Use the smart dock for navigating thru apps. You will need Shizuku or Shizako for it, but it won't use 200 MB DRAM like `com.android.launcher`, I've seen it max to max takes only 50 MB.
+**Uninstall or disable your stock launcher.** Use the smart dock for navigating thru apps. Using Shizuku or Shizako is necessary,
+won't use 200 MB DRAM like `com.android.launcher`, I promise it takes 50 MB max to max.
 
 ## Precautions to be taken in mind
 On Android 10+ the stock launcher often provides
