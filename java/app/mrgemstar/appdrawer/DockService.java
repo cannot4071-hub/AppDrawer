@@ -7,6 +7,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -214,14 +215,35 @@ public class DockService extends Service {
         bar.setBackground(DockSettings.classic(this)
                 ? shade(0xffffe35a, 0xffff9a00, 0xff8a5a00, dp(2))
                 : box(0x99ffffff, dp(3)));
+        int w = DockSettings.handleWidth(this), h = DockSettings.handleHeight(this);
+        bar.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.RIGHT));
+        handleAt.width = Math.max(dp(28), w);       /* never a smaller touch target */
+        handleAt.height = h;
+        wm.updateViewLayout(handle, handleAt);
     }
 
-    /** Home and close: real buttons from the old theme, or plain symbols. */
+    /** Home and close: old-style buttons that light up yellow while held, or plain symbols. */
     private TextView action(String symbol, int size) {
         if (!DockSettings.classic(this)) return label(symbol, size);
         Button b = new Button(new ContextThemeWrapper(this, android.R.style.Theme_Black));
         b.setText(symbol);
         b.setTextSize(size - 4);
+        /* our own background: the theme's art spilled over the dock's edges */
+        StateListDrawable face = new StateListDrawable();
+        face.addState(new int[] {android.R.attr.state_pressed},
+                shade(0xfffff27a, 0xffffa800, 0xffffd000, dp(5)));
+        face.addState(new int[0], shade(0xfff0f0f0, 0xffb4b4b4, 0xff6e6e6e, dp(5)));
+        b.setBackground(face);
+        b.setTextColor(0xff000000);
+        b.setStateListAnimator(null);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams inside = new LinearLayout.LayoutParams(-1, dp(44));
+        inside.setMargins(dp(8), dp(6), dp(8), dp(6));      /* clear of the border and corners */
+        b.setLayoutParams(inside);
         return b;
     }
 

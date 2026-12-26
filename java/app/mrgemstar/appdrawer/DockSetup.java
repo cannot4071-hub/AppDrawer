@@ -6,7 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 
-/** "Drawer Settings" icon: starts the Smart Dock if it may, and opens the settings. */
+/** "Dock Settings" icon: starts the Smart Dock if it may, and opens the settings. */
 public class DockSetup extends Activity {
     static boolean allowed(Context c) {
         /* before Android 6 the permission is granted at install */

@@ -7,7 +7,7 @@
  *   back        jump to the top
  *
  * The strips along the left and right edges never open anything: they are for scrolling.
- * Their width is set in Drawer Settings; switched off, the layout is the plain old one.
+ * Their width is set in Dock Settings; switched off, the layout is the plain old one.
  * Runs on Android 5.0+; anything newer is checked against sdk() before use.
  */
 #include <jni.h>
@@ -51,7 +51,7 @@ static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
 static int g_edge;                             /* width of each side strip, pixels */
-static int g_edge_on = 1, g_edge_px = -1;      /* from Drawer Settings; -1: EDGE_DP */
+static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
 static App *g_apps;

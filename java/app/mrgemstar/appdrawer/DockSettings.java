@@ -13,7 +13,7 @@ import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-/** Drawer Settings: the app pinned to the Smart Dock, and the edge scroll space. */
+/** Dock Settings: the app pinned to the Smart Dock, and the edge scroll space. */
 public class DockSettings extends Activity {
     static String pinned(Context c) {
         return c.getSharedPreferences("dock", MODE_PRIVATE).getString("pin", null);
@@ -77,7 +77,43 @@ public class DockSettings extends Activity {
                     startService(new Intent(DockSettings.this, DockService.class));
             }
         });
+        handleSettings();
         edgeSettings();
+    }
+
+    /* Handle size in pixels. Default width is the original 5dp; height runs from 80dp to 1.5x. */
+    static int handleWidth(Context c) {
+        int def = (int) (5 * c.getResources().getDisplayMetrics().density);
+        int px = c.getSharedPreferences("dock", MODE_PRIVATE).getInt("handle_w", def);
+        return Math.max(5, Math.min(90, px));
+    }
+
+    private static int minHeight(Context c) {
+        return (int) (80 * c.getResources().getDisplayMetrics().density);
+    }
+
+    static int handleHeight(Context c) {
+        int min = minHeight(c);
+        int px = c.getSharedPreferences("dock", MODE_PRIVATE).getInt("handle_h", min);
+        return Math.max(min, Math.min(min * 3 / 2, px));
+    }
+
+    private void handleSettings() {
+        Runnable resize = new Runnable() {
+            public void run() {
+                if (DockSetup.allowed(DockSettings.this))
+                    startService(new Intent(DockSettings.this, DockService.class));
+            }
+        };
+        int min = minHeight(this);
+        page.addView(text("Smart Dock handle width", 16));
+        page.addView(new EdgeControls(this, "handle_w", 5, 90, handleWidth(this),
+                getResources().getDisplayMetrics().widthPixels, resize),
+                new LinearLayout.LayoutParams(-1, -2));
+        page.addView(text("Smart Dock handle height", 16));
+        page.addView(new EdgeControls(this, "handle_h", min, min * 3 / 2, handleHeight(this),
+                getResources().getDisplayMetrics().heightPixels, resize),
+                new LinearLayout.LayoutParams(-1, -2));
     }
 
     static boolean classic(Context c) {

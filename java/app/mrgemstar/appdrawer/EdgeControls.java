@@ -6,21 +6,34 @@ import android.view.*;
 import android.widget.*;
 import java.util.Locale;
 
-/** Slider and keypad for the width of each edge scroll strip, in pixels. */
+/** Slider and keypad for one size in pixels: the edge strips, or the dock handle. */
 final class EdgeControls extends LinearLayout {
-    private static final int MIN = 1, MAX = 400;
+    private final int min, max, full;
+    private final String key;
+    private final Runnable changed;
     private final SharedPreferences prefs;
     private final TextView value, percent;
     private final SeekBar bar;
     private int px;
 
+    /** The edge scroll strips. Until a width is chosen, the launcher uses 32dp. */
     EdgeControls(Context c) {
+        this(c, "edge_px", 1, 400, (int) (32 * c.getResources().getDisplayMetrics().density),
+                c.getResources().getDisplayMetrics().widthPixels, null);
+    }
+
+    /** full is what 100% means; changed (may be null) runs after each new value. */
+    EdgeControls(Context c, String key, int min, int max, int fallback, int full, Runnable changed) {
         super(c);
+        this.key = key;
+        this.min = min;
+        this.max = max;
+        this.full = full;
+        this.changed = changed;
         setOrientation(VERTICAL);
         setPadding(dp(16), 0, dp(16), dp(24));
         prefs = c.getSharedPreferences("dock", Context.MODE_PRIVATE);
-        /* until one is chosen, the launcher uses 32dp */
-        px = clamp(prefs.getInt("edge_px", (int) (32 * c.getResources().getDisplayMetrics().density)));
+        px = clamp(prefs.getInt(key, fallback));
 
         LinearLayout line = new LinearLayout(c);
         line.setGravity(Gravity.CENTER);
@@ -36,23 +49,23 @@ final class EdgeControls extends LinearLayout {
         addView(line, new LayoutParams(-1, -2));
 
         bar = new SeekBar(c);
-        bar.setMax(MAX - MIN);
+        bar.setMax(max - min);
         bar.setPadding(dp(16), dp(12), dp(16), dp(12));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
-                if (fromUser) set(progress + MIN);
+                if (fromUser) set(progress + min);
             }
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
         });
         addView(bar, new LayoutParams(-1, -2));
-        bar.setProgress(px - MIN);
+        bar.setProgress(px - min);
         show();
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
-    private static int clamp(int v) { return Math.max(MIN, Math.min(MAX, v)); }
+    private int clamp(int v) { return Math.max(min, Math.min(max, v)); }
 
     private TextView text(String s, int size) {
         TextView t = new TextView(getContext());
@@ -66,15 +79,16 @@ final class EdgeControls extends LinearLayout {
 
     private void set(int v) {
         px = clamp(v);
-        prefs.edit().putInt("edge_px", px).apply();
+        prefs.edit().putInt(key, px).apply();
         show();
+        if (changed != null) changed.run();
     }
 
-    /** The percentage is one strip's share of the screen width. */
+    /** The percentage is this size's share of the screen (width or height). */
     private void show() {
         value.setText(px + " px");
         percent.setText(String.format(Locale.US, "/ %.2f%%",
-                px * 100f / getResources().getDisplayMetrics().widthPixels));
+                px * 100f / full));
     }
 
     private void keypad() {
@@ -90,16 +104,16 @@ final class EdgeControls extends LinearLayout {
                 row = new LinearLayout(getContext());
                 pad.addView(row, new LayoutParams(-1, -2));
             }
-            final String key = keys[i];
+            final String label = keys[i];
             Button b = new Button(getContext());
-            b.setText(key);
+            b.setText(label);
             b.setTextSize(20);
             b.setOnClickListener(new OnClickListener() {
                 public void onClick(View v) {
-                    if (key.equals("C")) typed.setLength(0);
-                    else if (key.equals("\u232b")) {
+                    if (label.equals("C")) typed.setLength(0);
+                    else if (label.equals("\u232b")) {
                         if (typed.length() > 0) typed.setLength(typed.length() - 1);
-                    } else if (typed.length() < 3) typed.append(key);
+                    } else if (typed.length() < 3) typed.append(label);
                     entry.setText((typed.length() == 0 ? "0" : typed.toString()) + " px");
                 }
             });
@@ -108,14 +122,14 @@ final class EdgeControls extends LinearLayout {
         ScrollView scroll = new ScrollView(getContext());     /* for landscape */
         scroll.addView(pad);
         new AlertDialog.Builder(getContext(), DockSettings.dialogTheme())
-                .setTitle("Size in px (" + MIN + " to " + MAX + ")")
+                .setTitle("Size in px (" + min + " to " + max + ")")
                 .setView(scroll)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("OK", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
                         if (typed.length() == 0) return;          /* unchanged */
-                        set(Integer.parseInt(typed.toString()));  /* 0 and 401+ are clamped */
-                        bar.setProgress(px - MIN);
+                        set(Integer.parseInt(typed.toString()));  /* out of range is clamped */
+                        bar.setProgress(px - min);
                     }
                 }).show();
     }
