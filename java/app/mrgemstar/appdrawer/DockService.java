@@ -130,7 +130,11 @@ public class DockService extends Service {
         switchRenderer();
         styleHandle();                  /* again each start: the setting may have changed */
         String action = i == null ? null : i.getAction();   /* sent by the launcher */
-        if ("app.mrgemstar.appdrawer.DOCK".equals(action)) atHome = true;
+        if ("app.mrgemstar.appdrawer.DOCK".equals(action)) {
+            atHome = true;
+            /* back home: the message may return (not for the focus blip as it closes) */
+            if (android.os.SystemClock.uptimeMillis() - snoozedAt > 3000) snoozedUntil = 0;
+        }
         else if ("app.mrgemstar.appdrawer.DOCK_AWAY".equals(action)) {
             atHome = false;
             if (panel == null) dropIcons();         /* doze while another app is in use */
@@ -172,25 +176,31 @@ public class DockService extends Service {
     }
 
     private AlertDialog notice;
+    private long snoozedAt, snoozedUntil;      /* after "Open Developer Options" */
 
     /** Once per restart, on Android 14+, where apps can't be closed without Shizuku. */
     private void showBootNotice() {
         if (Build.VERSION.SDK_INT < 34 || notice != null) return;
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        if (!prefs.getBoolean("bootmsg", true)) return;     /* switched off in Debug options */
         if (prefs.getInt("noticed", -1) == boot) return;
-        notice = new AlertDialog.Builder(this, DockSettings.classic(this) ? DockSettings.dialogTheme()
-                        : android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setMessage("The device has restarted, if the Shizuku/Shizako service is not "
-                        + "turned on, you can't use the app drawer to close apps.")
-                .setCancelable(false)
-                .setPositiveButton("OK", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        prefs.edit().putInt("noticed", boot).apply();
-                    }
-                }).create();
+        if (android.os.SystemClock.uptimeMillis() < snoozedUntil) return;
+        notice = DockSettings.restartMessage(new AlertDialog.Builder(this, DockSettings.classic(this)
+                ? DockSettings.dialogTheme() : android.R.style.Theme_DeviceDefault_Dialog_Alert));
         notice.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-        notice.show();
+        DockSettings.showRestartMessage(notice, new Runnable() {
+            public void run() { prefs.edit().putInt("noticed", boot).apply(); }
+        }, new Runnable() {
+            public void run() {
+                /* out of the way while the setting is changed; it is not marked as read */
+                notice.dismiss();
+                notice = null;
+                snoozedAt = android.os.SystemClock.uptimeMillis();
+                snoozedUntil = snoozedAt + 5 * 60 * 1000;
+                DockSettings.developerOptions(DockService.this);
+            }
+        });
     }
 
     /** Under memory pressure, drop the icons; the next opening reloads them. */

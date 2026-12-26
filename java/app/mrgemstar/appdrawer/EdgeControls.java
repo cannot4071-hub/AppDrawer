@@ -40,7 +40,7 @@ final class EdgeControls extends LinearLayout {
         value = text("", 20);
         value.setPaintFlags(value.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         value.setOnClickListener(new OnClickListener() {
-            public void onClick(View v) { keypad(); }
+            public void onClick(View v) { if (bar.isEnabled()) keypad(); }   /* not locked */
         });
         percent = text("", 16);
         percent.setTextColor(0xff999999);
@@ -58,7 +58,7 @@ final class EdgeControls extends LinearLayout {
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
         });
-        addView(bar, new LayoutParams(-1, -2));
+        addView(DockSettings.lockable(bar, key), new LayoutParams(-1, -2));
         bar.setProgress(px - min);
         show();
     }

@@ -83,7 +83,6 @@ public class DockSettings extends Activity {
         hideSettings();
         edgeSettings();
         iconSettings();
-        memorySettings();
         onOff("Unload off-screen icons",
                 getSharedPreferences("dock", MODE_PRIVATE).getBoolean("unload", true), new Switched() {
                     public void to(boolean on) {
@@ -100,6 +99,100 @@ public class DockSettings extends Activity {
                         getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("wallpaper", on).apply();
                     }
                 });
+        button("Debug options", new View.OnClickListener() {
+            public void onClick(View v) { debugOptions(); }
+        });
+    }
+
+    private void debugOptions() {
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setGravity(Gravity.CENTER_HORIZONTAL);
+        menu.setBackgroundColor(0xff000000);
+        LinearLayout main = page;               /* the helpers add to "page": lend them the menu */
+        page = menu;
+        memorySettings();
+        onOff("Restart message",
+                getSharedPreferences("dock", MODE_PRIVATE).getBoolean("bootmsg", true), new Switched() {
+                    public void to(boolean on) {
+                        getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("bootmsg", on).apply();
+                    }
+                });
+        button("Preview restart message", new View.OnClickListener() {
+            public void onClick(View v) { previewRestart(); }
+        });
+        page = main;
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(menu);
+        AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Debug options")
+                .setView(scroll)
+                .setPositiveButton("OK", null)
+                .create();
+        dialog.show();
+        ((View) scroll.getParent()).setBackgroundColor(0xff000000);
+    }
+
+    /** The same message as after a restart, without waiting for one. */
+    private void previewRestart() {
+        final AlertDialog dialog = restartMessage(new AlertDialog.Builder(this,
+                classic(this) ? dialogTheme() : android.R.style.Theme_DeviceDefault_Dialog_Alert));
+        showRestartMessage(dialog, null, new Runnable() {
+            public void run() {
+                dialog.dismiss();
+                developerOptions(DockSettings.this);
+            }
+        });
+    }
+
+    private static final String RESTART = "The device has restarted, if the Shizuku/Shizako "
+            + "service is not turned on, you can't use the app drawer to close apps.\n\n"
+            + "If you don't want to connect to the internet you can always use Developer Options "
+            + "to set \"Background process limit\" to 4 (or 2)! "
+            + "(Set it again after each restart.)";
+
+    static AlertDialog restartMessage(AlertDialog.Builder builder) {
+        return builder.setMessage(RESTART + "\n\nPress OK 3 times to close.")
+                .setCancelable(false)
+                .setPositiveButton("OK", null)
+                .setNegativeButton("Open Developer Options", null)
+                .create();
+    }
+
+    /** Shows it. The listeners are set afterwards so that a press doesn't close it by itself. */
+    static void showRestartMessage(final AlertDialog dialog, final Runnable closed,
+            final Runnable developer) {
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            private int presses;
+            public void onClick(View v) {
+                if (++presses < 3) {
+                    dialog.setMessage(RESTART + "\n\nPress OK 3 times to close ("
+                            + presses + " of 3).");
+                    return;
+                }
+                dialog.dismiss();
+                if (closed != null) closed.run();
+            }
+        });
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { developer.run(); }
+        });
+    }
+
+    /** Developer Options, or "About phone" while they are still switched off. */
+    static void developerOptions(Context c) {
+        boolean on = Settings.Global.getInt(c.getContentResolver(),
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0;
+        if (!on) Toast.makeText(c, "Developer Options are off. Tap \"Build number\" 7 times "
+                + "to turn them on.", Toast.LENGTH_LONG).show();
+        try {
+            c.startActivity(new Intent(on ? Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                    : Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (ActivityNotFoundException missing) {
+            c.startActivity(new Intent(Settings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
     }
 
     /* Handle size in pixels. Default width is the original 5dp; height runs from 80dp to 1.5x. */
@@ -145,12 +238,53 @@ public class DockSettings extends Activity {
         void to(boolean on);
     }
 
+    /** A padlock that holds a slider still, so scrolling past can't change it. Remembered. */
+    static Button lock(final SeekBar bar, String name) {
+        Context c = bar.getContext();
+        final SharedPreferences prefs = c.getSharedPreferences("dock", MODE_PRIVATE);
+        final String key = "lock_" + name;
+        final Button b = new Button(c);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(0, 0, 0, 0);
+        final Runnable look = new Runnable() {
+            public void run() {
+                boolean locked = prefs.getBoolean(key, false);
+                bar.setEnabled(!locked);
+                b.setText(locked ? "\uD83D\uDD12" : "\uD83D\uDD13");       /* closed, open */
+                b.setContentDescription(locked ? "Locked" : "Unlocked");
+            }
+        };
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.edit().putBoolean(key, !prefs.getBoolean(key, false)).apply();
+                look.run();
+            }
+        });
+        look.run();
+        return b;
+    }
+
+    static int lockWidth(Context c) {
+        return (int) (48 * c.getResources().getDisplayMetrics().density);
+    }
+
+    /** A full-width slider with its padlock to the right. */
+    static LinearLayout lockable(SeekBar bar, String name) {
+        Context c = bar.getContext();
+        LinearLayout line = new LinearLayout(c);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(bar, new LinearLayout.LayoutParams(0, -2, 1f));
+        line.addView(lock(bar, name), new LinearLayout.LayoutParams(lockWidth(c), -2));
+        return line;
+    }
+
     /** On/off as a two-position slider, coloured like the size slider. */
     private SeekBar onOff(String title, boolean on, final Switched action) {
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER);
         line.setPadding(0, dp(16), 0, 0);
-        line.addView(text(title, 16));
+        line.addView(text(title, 16), new LinearLayout.LayoutParams(-2, -2, 1f));  /* may wrap */
         SeekBar toggle = new SeekBar(this);
         toggle.setMax(1);                                /* 0 is off, 1 is on */
         toggle.setProgress(on ? 1 : 0);
@@ -166,6 +300,7 @@ public class DockSettings extends Activity {
         });
         line.addView(toggle, new LinearLayout.LayoutParams(dp(96), -2));
         line.addView(state, new LinearLayout.LayoutParams(dp(56), -2));
+        line.addView(lock(toggle, title), new LinearLayout.LayoutParams(lockWidth(this), -2));
         page.addView(line, new LinearLayout.LayoutParams(-1, -2));
         return toggle;
     }
@@ -246,7 +381,7 @@ public class DockSettings extends Activity {
             public void onStopTrackingTouch(SeekBar s) { applyDock(); }
         });
         holder.addView(value);
-        holder.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        holder.addView(lockable(bar, "hide_ms"), new LinearLayout.LayoutParams(-1, -2));
         tapSettings(holder);
     }
 
@@ -296,7 +431,7 @@ public class DockSettings extends Activity {
             public void onStopTrackingTouch(SeekBar s) { applyDock(); }
         });
         holder.addView(value);
-        holder.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        holder.addView(lockable(bar, "tap_px"), new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void applyDock() {
@@ -336,7 +471,7 @@ public class DockSettings extends Activity {
             public void onStopTrackingTouch(SeekBar s) { }
         });
         page.addView(value);
-        page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(lockable(bar, "fps"), new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** Off by default; the interval slider only exists while it is on. */
@@ -375,7 +510,7 @@ public class DockSettings extends Activity {
             public void onStopTrackingTouch(SeekBar s) { applyDock(); }
         });
         holder.addView(value);
-        holder.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        holder.addView(lockable(bar, "mem_ms"), new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** The editor is only reachable while icon styling is on. */
@@ -520,6 +655,7 @@ public class DockSettings extends Activity {
             });
             line.addView(toggle, new LinearLayout.LayoutParams(dp(80), -2));
             line.addView(state, new LinearLayout.LayoutParams(dp(64), -2));
+            line.addView(lock(toggle, key), new LinearLayout.LayoutParams(lockWidth(this), -2));
             menu.addView(line, new LinearLayout.LayoutParams(-1, -2));
         }
         menu.addView(text("GPU uses more memory. After switching back to CPU, force stop "

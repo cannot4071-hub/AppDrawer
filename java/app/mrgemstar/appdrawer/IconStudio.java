@@ -150,7 +150,7 @@ public class IconStudio extends Activity {
             public void onStopTrackingTouch(SeekBar s) { show(); }
         });
         page.addView(value);
-        page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(DockSettings.lockable(bar, "smooth"), new LinearLayout.LayoutParams(-1, -2));
         if (key.equals("*")) return;
         final boolean own = IconStyle.prefs(this).contains(key + ":smooth");
         button(page, own ? "Smoothness: unlinked (tap to link)" : "Smoothness: linked to all (tap to unlink)",
