@@ -100,9 +100,9 @@ H=$((H * 2))
 adb shell am start -W -n "$PKG/.DockIcon" > /dev/null; sleep 3
 bounds=""
 for attempt in 1 2 3 4 5 6 7 8; do
-  adb shell rm -f /sdcard/ui.xml || true
-  adb shell uiautomator dump /sdcard/ui.xml || true
-  xml=$(adb shell cat /sdcard/ui.xml || true)
+  adb shell rm -f /data/local/tmp/ui.xml || true
+  adb shell uiautomator dump /data/local/tmp/ui.xml || true
+  xml=$(adb shell cat /data/local/tmp/ui.xml || true)
   bounds=$(echo "$xml" | grep -o 'text="A-Z bar"[^>]*' | grep -o 'bounds="[^"]*"' | head -n 1 | tr -c '0-9\n' ' ' || true)
   [ -n "$bounds" ] && break
   if [[ "$xml" != *"<hierarchy"* ]]; then
