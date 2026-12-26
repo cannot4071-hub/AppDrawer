@@ -121,8 +121,14 @@ else
   read -r x1 y1 x2 y2 <<< "$bounds"
   adb shell input tap $((x2 + $(dp 20))) $(((y1 + y2) / 2)); sleep 2   # left end of the slider: OFF
   fresh
-  log=$(adb logcat -d -s AppDrawer:I || true)
-  if [[ "$log" == *"az top="* ]]; then
+  # Old images can refuse "logcat -c", so only count lines from the process running now.
+  info=$(adb shell dumpsys meminfo "$PKG")
+  pid=$(echo "$info" | grep -o 'MEMINFO in pid [0-9]*' | grep -o '[0-9]*$' || true)
+  adb logcat -d -v brief -s AppDrawer:I > test-output/az-off-log.txt || true
+  adb exec-out screencap -p > test-output/az-off.png || true
+  if [ -z "$pid" ]; then
+    fail "the launcher is not running after switching A-Z off"
+  elif grep -qE "AppDrawer *\( *$pid\): az top=" test-output/az-off-log.txt; then
     fail "the A-Z bar is still drawn after switching it off"
   else
     pass "the A-Z bar can be switched off"
