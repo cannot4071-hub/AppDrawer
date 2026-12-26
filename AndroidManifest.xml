@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.mrgemstar.appdrawer"
-    android:versionCode="26"
-    android:versionName="1.0.0.0-rc26">
+    android:versionCode="27"
+    android:versionName="1.0.0.0-rc27">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -17,17 +17,12 @@
 
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <uses-permission android:name="oplus.permission.OPLUS_COMPONENT_SAFE" />
     <!-- Only works after "pm grant"; lets the app set "Background process limit" -->
     <uses-permission android:name="android.permission.SET_PROCESS_LIMIT" />
     <!-- List running apps without Shizuku: DUMP needs "pm grant"; usage stats may instead be
          switched on under "Usage access" -->
     <uses-permission android:name="android.permission.DUMP" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
-
-    <queries>
-        <package android:name="com.oplus.athena" />
-    </queries>
 
     <application
         android:label="App Drawer"

@@ -104,9 +104,6 @@ public class DockSettings extends Activity {
         button("Debug options", new View.OnClickListener() {
             public void onClick(View v) { debugOptions(); }
         });
-        button("Experimental features", new View.OnClickListener() {
-            public void onClick(View v) { experimental(); }
-        });
     }
 
     /** Bit depth or grayscale for the home screen; turning one on greys out the other. */
@@ -209,6 +206,14 @@ public class DockSettings extends Activity {
                 getSharedPreferences("dock", MODE_PRIVATE).getBoolean("bootmsg", true), new Switched() {
                     public void to(boolean on) {
                         getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("bootmsg", on).apply();
+                    }
+                });
+        onOff("Hide \"Turn on Shizuku\" text",
+                getSharedPreferences("dock", MODE_PRIVATE).getBoolean("hide_shizuku_hint", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        getSharedPreferences("dock", MODE_PRIVATE).edit()
+                                .putBoolean("hide_shizuku_hint", on).apply();
                     }
                 });
         button("Preview restart message", new View.OnClickListener() {
@@ -734,118 +739,6 @@ public class DockSettings extends Activity {
         holder.addView(state);
         report.run();
         ProcessLimit.apply(this, report);
-    }
-
-    /** Phone details and the (not yet wired up) ColorOS cleaner switch. */
-    private void experimental() {
-        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
-        boolean has = true;
-        try {
-            getPackageManager().getPackageInfo("com.oplus.athena", 0);
-        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-            has = false;
-        }
-        LinearLayout menu = new LinearLayout(this);
-        menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(0xff000000);
-        LinearLayout main = page;
-        page = menu;
-        text("Phone model: " + Build.MODEL
-                + "\nPhone manufacturer: " + Build.MANUFACTURER
-                + "\nHas com.oplus.athena: " + (has ? "Available" : "N/A"), 16);
-        SeekBar athena = toggle("Clean with com.oplus.athena", has && prefs.getBoolean("athena_on", false),
-                new Switched() {
-                    public void to(boolean on) {
-                        prefs.edit().putBoolean("athena_on", on).apply();
-                    }
-                });
-        available((View) athena.getParent(), athena, has);
-        button("Grant now", new View.OnClickListener() {
-            public void onClick(View v) { athenaGrant(); }
-        });
-        View grant = page.getChildAt(page.getChildCount() - 1);
-        available(grant, grant, has);
-        text("Not wired up yet: cleaning works the normal way whether this is on or off.", 12);
-        page = main;
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(menu);
-        new AlertDialog.Builder(this, dialogTheme())
-                .setTitle("Experimental features")
-                .setView(scroll)
-                .setPositiveButton("OK", null)
-                .show();
-        ((View) scroll.getParent()).setBackgroundColor(0xff000000);
-    }
-
-    private static final String ATHENA_PERMISSION = "oplus.permission.OPLUS_COMPONENT_SAFE";
-    private static final String ATHENA_GRANT =
-            "pm grant app.mrgemstar.appdrawer " + ATHENA_PERMISSION;
-
-    /** Works like the process limit's "Grant now": Shizuku first, then the grant itself. */
-    private void athenaGrant() {
-        final AlertDialog dialog = darkDialog(this, "Allow Athena cleaning",
-                "App Drawer will try to get the permission com.oplus.athena asks for. ColorOS "
-                        + "may refuse it.\n\nPC: turn on USB debugging, plug in the phone and run\n"
-                        + "adb shell " + ATHENA_GRANT + "\n\nOr without a PC: start Shizuku/Shizako "
-                        + "and press \"Grant now\".")
-                .setPositiveButton("OK", null)
-                .setNeutralButton("Copy command", null)
-                .setNegativeButton("Grant now", null)
-                .create();
-        final Runnable grant = new Runnable() {
-            public void run() {
-                if (rikka.shizuku.Shizuku.pingBinder() && !DockService.shizukuReady()) {
-                    rikka.shizuku.Shizuku.requestPermission(2);     /* carries on when answered */
-                    return;
-                }
-                new Thread() {
-                    @Override public void run() {
-                        try { DockService.shell(ATHENA_GRANT); }     /* Shizuku, or root */
-                        catch (Exception e) { android.util.Log.w("AppDrawer", "athena grant", e); }
-                        runOnUiThread(new Runnable() {
-                            public void run() {
-                                boolean ok = checkSelfPermission(ATHENA_PERMISSION)
-                                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
-                                say(ok ? "Athena permission granted" : "Couldn't grant: Shizuku/Shizako "
-                                        + "isn't running, or ColorOS refused");
-                                if (ok) dialog.dismiss();
-                            }
-                        });
-                    }
-                }.start();
-            }
-        };
-        final rikka.shizuku.Shizuku.OnRequestPermissionResultListener answered =
-                new rikka.shizuku.Shizuku.OnRequestPermissionResultListener() {
-                    public void onRequestPermissionResult(int code, int result) {
-                        if (code == 2 && result == android.content.pm.PackageManager.PERMISSION_GRANTED)
-                            runOnUiThread(grant);
-                    }
-                };
-        rikka.shizuku.Shizuku.addRequestPermissionResultListener(answered);
-        dialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
-            public void onDismiss(android.content.DialogInterface d) {
-                rikka.shizuku.Shizuku.removeRequestPermissionResultListener(answered);
-            }
-        });
-        dialog.show();
-        blackenDialog(dialog);
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
-                        .setPrimaryClip(android.content.ClipData.newPlainText("command",
-                                "adb shell " + ATHENA_GRANT));
-                say("Copied");
-            }
-        });
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { grant.run(); }
-        });
-    }
-
-    private void say(String words) {
-        android.widget.Toast.makeText(this, words, android.widget.Toast.LENGTH_LONG).show();
     }
 
     /** Off by default; the interval slider only exists while it is on. */

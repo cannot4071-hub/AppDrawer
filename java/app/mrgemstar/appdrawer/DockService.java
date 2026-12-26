@@ -27,6 +27,7 @@ public class DockService extends Service {
     static boolean on;
     private static final int PANEL_DP = 84;
     private static final float OPEN_AT = 0.4f;      /* share of the panel to drag out */
+    private static final int HOLD_MS = 800;         /* hold an icon this long to close the app */
     private WindowManager wm;
     private View handle, bar;
     private Panel panel;
@@ -508,6 +509,7 @@ public class DockService extends Service {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
+        addShizukuHint();
         addPinned();
         TextView optimize = action("\u2715", 24);
         optimize.setContentDescription("Close background apps and free RAM");
@@ -536,6 +538,16 @@ public class DockService extends Service {
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
         int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.75f);
         wm.addView(panel, params(dp(PANEL_DP), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
+    }
+
+    /** A reminder while Shizuku is off, as closing apps needs it. Can be hidden in Debug options. */
+    private void addShizukuHint() {
+        if (Shizuku.pingBinder() || getSharedPreferences("dock", MODE_PRIVATE)
+                .getBoolean("hide_shizuku_hint", false)) return;
+        TextView hint = label("Turn on Shizuku", 10);
+        hint.setSingleLine(false);              /* wraps rather than cuts off with large fonts */
+        hint.setTextColor(0xff999999);
+        panel.body.addView(hint);
     }
 
     /** The chosen shortcut: icon only, outside the scrolling list. */
@@ -901,8 +913,8 @@ public class DockService extends Service {
                 if (a == MotionEvent.ACTION_DOWN) {
                     y0 = e.getRawY();
                     v.setTag(null);
-                    v.animate().alpha(0.2f).setDuration(2000).start();   /* fades while held */
-                    ui.postDelayed(close, 2000);
+                    v.animate().alpha(0.2f).setDuration(HOLD_MS).start();   /* fades while held */
+                    ui.postDelayed(close, HOLD_MS);
                 } else if (a != MotionEvent.ACTION_MOVE || Math.abs(e.getRawY() - y0) > dp(10)) {
                     ui.removeCallbacks(close);
                     v.animate().cancel();
