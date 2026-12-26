@@ -81,11 +81,7 @@ public class DockSettings extends Activity {
         handleSettings();
         hideSettings();
         edgeSettings();
-        button("Icon shapes and zoom", new View.OnClickListener() {
-            public void onClick(View v) {
-                startActivity(new Intent(DockSettings.this, IconStudio.class));
-            }
-        });
+        iconSettings();
         onOff("Use wallpaper", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("wallpaper", false),
                 new Switched() {
                     public void to(boolean on) {
@@ -293,6 +289,28 @@ public class DockSettings extends Activity {
 
     private void applyDock() {
         if (DockSetup.allowed(this)) startService(new Intent(this, DockService.class));
+    }
+
+    /** The editor is only reachable while icon styling is on. */
+    private void iconSettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final Button edit = new Button(this);
+        edit.setText("Edit shapes and zoom");
+        edit.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(DockSettings.this, IconStudio.class));
+            }
+        });
+        boolean on = prefs.getBoolean("icons_on", false);
+        edit.setVisibility(on ? View.VISIBLE : View.GONE);
+        onOff("Icon shapes and zoom", on, new Switched() {
+            public void to(boolean on) {
+                prefs.edit().putBoolean("icons_on", on).apply();
+                IconStyle.changed(DockSettings.this);       /* redraw with or without it */
+                edit.setVisibility(on ? View.VISIBLE : View.GONE);
+            }
+        });
+        page.addView(edit, new LinearLayout.LayoutParams(-2, -2));
     }
 
     private void button(String label, View.OnClickListener action) {

@@ -31,6 +31,7 @@ public final class IconStyle {
 
     /** Restyles the bitmap in place. Temporaries are freed at once; nothing is cached. */
     static void apply(Context c, String key, Bitmap icon) {
+        if (!c.getSharedPreferences("dock", 0).getBoolean("icons_on", false)) return;
         int shape = get(c, key, "shape", 0), zoom = get(c, key, "zoom", 100);
         int dx = get(c, key, "dx", 0), dy = get(c, key, "dy", 0);
         if (shape == 0 && zoom == 100 && dx == 0 && dy == 0) return;
