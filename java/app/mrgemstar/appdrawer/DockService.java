@@ -122,6 +122,7 @@ public class DockService extends Service {
         on = false;
         ui.removeCallbacks(poll);
         removePanel();
+        if (notice != null) notice.dismiss();
         worker.shutdown();
         if (handle != null) wm.removeView(handle);
         super.onDestroy();
@@ -180,7 +181,8 @@ public class DockService extends Service {
                         }
                         if (mode == 1) slide(dp(PANEL_DP) - dx);
                         if (mode == 2) {
-                            handleAt.y = startY + (int) dy;
+                            int reach = (getResources().getDisplayMetrics().heightPixels - handleAt.height) / 2;
+                            handleAt.y = Math.max(-reach, Math.min(reach, startY + (int) dy));
                             wm.updateViewLayout(handle, handleAt);
                         }
                         break;
@@ -590,6 +592,7 @@ public class DockService extends Service {
                         found = runningWithoutShell();
                     }
                     for (String pkg : found) {
+                        try {
                         App a = cache.get(pkg);
                         if (a == null) {
                             if (pm.getLaunchIntentForPackage(pkg) == null) continue;
@@ -601,6 +604,7 @@ public class DockService extends Service {
                             cache.put(pkg, a);
                         }
                         apps.add(a);
+                        } catch (Exception gone) { /* uninstalled meanwhile: skip it */ }
                     }
                     cache.keySet().retainAll(found);   /* forget apps that are gone */
                 } catch (Exception e) {

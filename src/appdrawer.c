@@ -475,9 +475,9 @@ static void *loader_thread(void *arg) {
         }
         apps_lock();
         /* the list may have changed, or the row scrolled far away, meanwhile */
-        if (gen == g_gen && g_apps[i].tried && !g_apps[i].icon && !g_apps[i].text) {
-            g_apps[i].icon = icon; g_apps[i].text = text;
-            icon = NULL; text = NULL;
+        if (gen == g_gen && g_apps[i].tried) {
+            if (icon) { free(g_apps[i].icon); g_apps[i].icon = icon; icon = NULL; }
+            if (text) { free(g_apps[i].text); g_apps[i].text = text; text = NULL; }
         }
         apps_unlock();
         free(icon); free(text);
@@ -545,9 +545,7 @@ static void set_label_width(int width) {
     apps_lock();
     atomic_store(&a_labelw, width);
     for (int i = 0; i < g_napps; i++) {
-        free(g_apps[i].icon); free(g_apps[i].text);
-        g_apps[i].icon = NULL; g_apps[i].text = NULL;
-        g_apps[i].tried = 0;
+        g_apps[i].tried = 0;          /* redo, but keep showing what we have */
     }
     g_gen++;
     apps_unlock();
@@ -756,7 +754,7 @@ static void trim_icons(int first_row, int end_row) {
     int from = (first_row - KEEP_ROWS) * g_cols, to = (end_row + KEEP_ROWS) * g_cols;
     for (int i = 0; i < g_napps; i++) {
         App *a = &g_apps[i];
-        if ((i >= from && i < to) || !a->tried) continue;
+        if ((i >= from && i < to) || (!a->tried && !a->icon && !a->text)) continue;
         free(a->icon); free(a->text);
         a->icon = NULL; a->text = NULL;
         a->tried = 0;
@@ -766,7 +764,7 @@ static void trim_icons(int first_row, int end_row) {
 static void draw_frame(void) {
     ANativeWindow_Buffer b;
     g_dirty = 0;
-    if (ANativeWindow_lock(g_win, &b, NULL) < 0) return;
+    if (ANativeWindow_lock(g_win, &b, NULL) < 0) { g_dirty = g_resumed; return; }
     if (b.format != 1 && b.format != 2) { ANativeWindow_unlockAndPost(g_win); return; }
     relayout(b.width, b.height);
     clamp_scroll();
@@ -909,6 +907,16 @@ static void on_motion(AInputEvent *ev) {
         }
         g_press = -1; g_dirty = 1;
         break;
+    case AMOTION_EVENT_ACTION_POINTER_UP: {
+        int up = (AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                 >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+        if (up != 0 || !g_touching) break;       /* we follow pointer 0 */
+        float nx = AMotionEvent_getX(ev, 1), ny = AMotionEvent_getY(ev, 1);
+        g_x0 += nx - x; g_y0 += ny - y;          /* carry on from the other finger */
+        g_nsamp = 0; add_sample(t, ny);
+        g_press = -1;
+        break;
+    }
     case AMOTION_EVENT_ACTION_CANCEL:
         g_touching = 0; g_dragging = 0; g_azdrag = 0; g_press = -1; g_dirty = 1;
         break;
@@ -1117,7 +1125,8 @@ static void refresh_apps(void) {
                 !strcmp(a[i].label, g_apps[k].label)) {
                 a[i].icon = g_apps[k].icon; g_apps[k].icon = NULL;
                 a[i].text = g_apps[k].text; g_apps[k].text = NULL;
-                a[i].tried = a[i].icon || a[i].text;   /* half-loaded ones start over */
+                /* half-loaded and out-of-date ones start over */
+                a[i].tried = g_apps[k].tried && (a[i].icon || a[i].text);
                 break;
             }
     free_apps(g_apps, g_napps);
