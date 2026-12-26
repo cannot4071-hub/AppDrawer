@@ -31,7 +31,8 @@ for pair in arm64-v8a:aarch64-linux-none armeabi-v7a:arm-linux-musleabi \
   done
   extra=()
   [ "$abi" = arm64-v8a ] && extra=(-mno-outline-atomics)
-  [ "$abi" = armeabi-v7a ] && extra=(-mcpu=cortex_a8 -mfloat-abi=softfp -mthumb)
+  # NO_NEON: zig crashes on NEON for 32-bit ARM. The NDK build (build_ndk.sh) does use it.
+  [ "$abi" = armeabi-v7a ] && extra=(-mcpu=cortex_a8 -mfloat-abi=softfp -mthumb -DNO_NEON)
   "${ZIG[@]}" -target "$target" -shared -nostdlib -fPIC -O2 -s \
     -ffreestanding -fno-stack-protector -fno-sanitize=all -fvisibility=hidden "${extra[@]}" \
     -Wall -Wextra -Wno-unused-parameter \

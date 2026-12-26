@@ -27,6 +27,9 @@
 #include <unistd.h>
 #include <math.h>
 #include <dlfcn.h>
+#if defined(__ARM_NEON) && !defined(NO_NEON)
+#include <arm_neon.h>
+#endif
 
 #define EDGE_DP 32            /* default width of each scroll strip */
 #define EDGE_OFF_PX 20        /* the dead strip used when the setting is off */
@@ -108,6 +111,7 @@ static atomic_flag s_apps_lock = ATOMIC_FLAG_INIT;   /* g_apps, and the rows bel
 static int g_first_row, g_end_row, g_row_cols = 4, g_row_dir = 1;
 static uint32_t g_gen;                               /* bumped when g_apps is replaced */
 static atomic_int a_loaded, a_stop;
+static atomic_int a_styled;                          /* "Icon shapes and zoom" is on */
 static _Atomic(ALooper *) a_loader;
 static pthread_t g_loader;
 
@@ -425,7 +429,7 @@ static void render_app(JNIEnv *E, jobject ri, uint32_t **icon, uint8_t **text) {
         } else {
             draw_layer(E, d, 0);
         }
-        if (j.IconStyle) {
+        if (j.IconStyle && atomic_load(&a_styled)) {   /* don't cross into Java for nothing */
             (*E)->CallStaticVoidMethod(E, j.IconStyle, j.style, g_act->clazz, ri, j.iconBmp);
             jex();
         }
@@ -660,6 +664,18 @@ static inline uint32_t over(uint32_t s, uint32_t d) {
     return out;
 }
 
+#if defined(__ARM_NEON) && !defined(NO_NEON)
+static inline int any8(uint8x8_t v) {              /* is any of the eight bytes set? */
+    uint32x2_t w = vreinterpret_u32_u8(v);
+    return (vget_lane_u32(w, 0) | vget_lane_u32(w, 1)) != 0;
+}
+/* over() for eight pixels of one channel: s + d * ia / 255, rounded and saturated */
+static inline uint8x8_t over8(uint8x8_t s, uint8x8_t d, uint8x8_t ia) {
+    uint16x8_t t = vmull_u8(d, ia);
+    return vqadd_u8(s, vraddhn_u16(t, vrshrq_n_u16(t, 8)));
+}
+#endif
+
 static void blit(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int sh, int x, int y) {
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = x + sw > b->width ? b->width - x : sw;
@@ -667,7 +683,18 @@ static void blit(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int
     for (int r = y0; r < y1; r++) {
         uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
         const uint32_t *s = src + (size_t)r * sw;
-        for (int c = x0; c < x1; c++) d[c] = over(s[c], d[c]);
+        int c = x0;
+#if defined(__ARM_NEON) && !defined(NO_NEON)
+        for (; c + 8 <= x1; c += 8) {                  /* ARM: eight pixels at a time */
+            uint8x8x4_t sp = vld4_u8((const uint8_t *)(s + c));
+            if (!any8(sp.val[3])) continue;
+            uint8x8x4_t dp = vld4_u8((const uint8_t *)(d + c));
+            uint8x8_t ia = vmvn_u8(sp.val[3]);
+            for (int k = 0; k < 4; k++) dp.val[k] = over8(sp.val[k], dp.val[k], ia);
+            vst4_u8((uint8_t *)(d + c), dp);
+        }
+#endif
+        for (; c < x1; c++) d[c] = over(s[c], d[c]);
     }
 }
 
@@ -678,7 +705,18 @@ static void blit_text(const ANativeWindow_Buffer *b, const uint8_t *src, int sw,
     for (int r = y0; r < y1; r++) {
         uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
         const uint8_t *s = src + (size_t)r * sw;
-        for (int c = x0; c < x1; c++)
+        int c = x0;
+#if defined(__ARM_NEON) && !defined(NO_NEON)
+        for (; c + 8 <= x1; c += 8) {
+            uint8x8_t a = vld1_u8(s + c);              /* white: every channel is the alpha */
+            if (!any8(a)) continue;
+            uint8x8x4_t dp = vld4_u8((const uint8_t *)(d + c));
+            uint8x8_t ia = vmvn_u8(a);
+            for (int k = 0; k < 4; k++) dp.val[k] = over8(a, dp.val[k], ia);
+            vst4_u8((uint8_t *)(d + c), dp);
+        }
+#endif
+        for (; c < x1; c++)
             if (s[c]) d[c] = over(s[c] * 0x01010101u, d[c]);
     }
 }
@@ -1100,7 +1138,7 @@ static void service(void) {
         g_dirty = 1;
         atomic_store(&a_win, w);
         if (w) apply_frame_rate();
-        else if (g_unload && !g_quit) release_memory();
+        else if (!g_quit) release_memory();     /* another app is up */
     }
     if (q != g_q) {
         if (g_q) AInputQueue_detachLooper(g_q);
@@ -1206,10 +1244,10 @@ static void apply_frame_rate(void) {
     if (g_win && g_set_rate && g_fps > 0) g_set_rate(g_win, (float)g_fps, 0);
 }
 
-/* chosen <= 0: first use, 80% of the screen's rate rounded up to a multiple of 5 */
+/* chosen <= 0: first use, the screen's full rate */
 static void set_fps(int chosen) {
     int max = max_refresh();
-    if (chosen <= 0) chosen = (max * 4 + 24) / 25 * 5;
+    if (chosen <= 0) chosen = max;
     if (chosen > max) chosen = max;
     if (chosen < 5) chosen = 5;
     g_fps = chosen;
@@ -1235,6 +1273,8 @@ static void read_prefs(void) {
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("az_h"), (jint)-1);
         int wall = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("wallpaper"), 0) != 0;
+        atomic_store(&a_styled, (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("icons_on"), 0) != 0);
         int rev = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("icon_rev"), (jint)0);
         int unload = (*E)->CallBooleanMethod(E, prefs,
@@ -1406,6 +1446,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_loader, NULL);
     atomic_store(&a_loaded, 0);
     atomic_store(&a_stop, 0);
+    atomic_store(&a_styled, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
     g_edge_on = 1; g_edge_px = -1; g_wall = 0;
     g_unload = 1; g_keep = KEEP_ROWS_UNLOAD; g_fps = 0; g_period = g_next = 0;

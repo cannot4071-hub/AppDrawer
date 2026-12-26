@@ -131,7 +131,10 @@ public class DockService extends Service {
         styleHandle();                  /* again each start: the setting may have changed */
         String action = i == null ? null : i.getAction();   /* sent by the launcher */
         if ("app.mrgemstar.appdrawer.DOCK".equals(action)) atHome = true;
-        else if ("app.mrgemstar.appdrawer.DOCK_AWAY".equals(action)) atHome = false;
+        else if ("app.mrgemstar.appdrawer.DOCK_AWAY".equals(action)) {
+            atHome = false;
+            if (panel == null) dropIcons();         /* doze while another app is in use */
+        }
         arm();
         memoryCounter();
         showBootNotice();
@@ -198,6 +201,7 @@ public class DockService extends Service {
     private void dropIcons() {
         if (worker.isShutdown()) return;
         running = new ArrayList<App>();
+        note = "Loading\u2026";                  /* shown until the next opening has its list */
         worker.execute(new Runnable() {
             public void run() {
                 cache.clear();

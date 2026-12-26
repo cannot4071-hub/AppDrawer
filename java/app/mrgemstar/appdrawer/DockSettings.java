@@ -313,12 +313,12 @@ public class DockSettings extends Activity {
         return Math.max(5, Math.round(best));
     }
 
-    /** Steps of 5 up to the screen's own rate. Until moved: 80% of it, rounded up to 5. */
+    /** Steps of 5 up to the screen's own rate, which is also the value until moved. */
     private void fpsSettings() {
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final int max = maxRefresh();
         int chosen = prefs.getInt("fps", -1);
-        if (chosen <= 0) chosen = (max * 4 + 24) / 25 * 5;
+        if (chosen <= 0) chosen = max;
         chosen = Math.max(5, Math.min(max, chosen));
         final TextView value = text("Home screen FPS: " + chosen, 16);
         SeekBar bar = new SeekBar(this);
@@ -327,7 +327,7 @@ public class DockSettings extends Activity {
         bar.setPadding(dp(32), dp(12), dp(32), dp(12));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
-                if (!fromUser) return;                  /* keep "80%" until really chosen */
+                if (!fromUser) return;                  /* follow the screen until really chosen */
                 int fps = Math.min(max, (progress + 1) * 5);
                 value.setText("Home screen FPS: " + fps);
                 prefs.edit().putInt("fps", fps).apply();
