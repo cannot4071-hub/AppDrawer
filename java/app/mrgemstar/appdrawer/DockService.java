@@ -646,14 +646,16 @@ public class DockService extends Service {
         worker.execute(new Runnable() {
             public void run() {
                 int failed = 0;
-                Set<String> onScreen = new HashSet<String>();
+                final Set<String> onScreen = new HashSet<String>();
                 boolean hasShell = true;
                 try {
-                    Pattern p = Pattern.compile("ResumedActivity.*? u\\d+ ([A-Za-z0-9_.]+)/");
-                    for (String line : shell("dumpsys activity activities")) {
-                        Matcher m = p.matcher(line);
-                        if (m.find()) onScreen.add(m.group(1));
-                    }
+                    final Pattern p = Pattern.compile("ResumedActivity.*? u\\d+ ([A-Za-z0-9_.]+)/");
+                    shell("dumpsys activity activities", new RunningApps.Lines() {
+                        public void add(String line) {
+                            Matcher m = p.matcher(line);
+                            if (m.find()) onScreen.add(m.group(1));
+                        }
+                    });
                 } catch (Exception e) {
                     hasShell = false;
                 }
@@ -684,41 +686,48 @@ public class DockService extends Service {
         }
     }
 
-    private static List<String> read(InputStream in) throws IOException {
-        List<String> out = new ArrayList<String>();
+    private static void read(InputStream in, RunningApps.Lines out) throws IOException {
         BufferedReader r = new BufferedReader(new InputStreamReader(in));
-        for (String line; (line = r.readLine()) != null; ) out.add(line);
-        r.close();
-        return out;
+        try {
+            for (String line; (line = r.readLine()) != null; ) if (out != null) out.add(line);
+        } finally {
+            r.close();
+        }
     }
 
+    /** For commands whose output is not wanted. */
+    static void shell(String command) throws Exception { shell(command, null); }
+
     /** Runs a command through Shizuku (no root needed), otherwise through su. */
-    static List<String> shell(String command) throws Exception {
-        List<String> out;
+    static void shell(String command, RunningApps.Lines out) throws Exception {
         int code;
         if (shizukuReady()) {
             IRemoteProcess p = IShizukuService.Stub.asInterface(Shizuku.getBinder())
                     .newProcess(new String[] {"sh", "-c", command}, null, null);
-            out = read(new ParcelFileDescriptor.AutoCloseInputStream(p.getInputStream()));
+            read(new ParcelFileDescriptor.AutoCloseInputStream(p.getInputStream()), out);
             code = p.waitFor();
             p.destroy();
         } else {
             java.lang.Process p = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
-            out = read(p.getInputStream());
+            read(p.getInputStream(), out);
             code = p.waitFor();
         }
         if (code != 0) throw new Exception("command failed");
-        return out;
     }
 
-    /** Packages that are in the system's Recents list AND still have a live process. */
+    /** Apps that are in the system's Recents list AND still loaded. See RunningApps. */
     private Set<String> backgroundApps() throws Exception {
-        Set<String> alive = new HashSet<String>();
-        for (String line : shell(Build.VERSION.SDK_INT >= 26 ? "ps -A -o NAME" : "ps")) {
-            String[] columns = line.trim().split("\\s+");     /* old ps: the name is last */
-            alive.add(columns[columns.length - 1].split(":")[0]);
-        }
-        return recents(shell("dumpsys activity recents"), alive);
+        RunningApps apps = new RunningApps();
+        shell(Build.VERSION.SDK_INT >= 26 ? "ps -A -o NAME" : "ps", apps.ps);
+        shell("dumpsys activity activities", apps.activities);
+        shell("dumpsys activity recents", apps.tasks);
+        return others(apps.found());
+    }
+
+    private Set<String> others(Set<String> found) {
+        found.remove(getPackageName());
+        found.remove("com.android.systemui");
+        return found;
     }
 
     private boolean allowed(String permission) {
@@ -729,23 +738,20 @@ public class DockService extends Service {
     private Set<String> backgroundAppsByDump() throws Exception {
         if (!allowed("android.permission.DUMP") || !allowed("android.permission.PACKAGE_USAGE_STATS"))
             throw new Exception("not allowed");
-        Pattern process = Pattern.compile("\\*(?:APP|PERS)\\*.*ProcessRecord\\{\\S+ \\d+:([A-Za-z0-9_.]+)");
-        Set<String> alive = new HashSet<String>();
-        for (String line : dumpsys("processes")) {
-            Matcher m = process.matcher(line);
-            if (m.find()) alive.add(m.group(1));
-        }
-        if (alive.isEmpty()) throw new Exception("no processes listed");
-        return recents(dumpsys("recents"), alive);
+        RunningApps apps = new RunningApps();
+        dumpsys("processes", apps.processes);
+        if (apps.noProcesses()) throw new Exception("no processes listed");
+        dumpsys("activities", apps.activities);
+        dumpsys("recents", apps.tasks);
+        return others(apps.found());
     }
 
-    private static List<String> dumpsys(String what) throws Exception {
+    private static void dumpsys(String what, RunningApps.Lines out) throws Exception {
         java.lang.Process p = new ProcessBuilder("/system/bin/dumpsys", "activity", what)
                 .redirectErrorStream(true).start();
         try {
-            List<String> out = read(p.getInputStream());
+            read(p.getInputStream(), out);
             p.waitFor();
-            return out;
         } finally {
             p.destroy();
         }
@@ -784,34 +790,6 @@ public class DockService extends Service {
                         && !pkg.equals(getPackageName()) && !pkg.equals("com.android.systemui"))
                     out.add(pkg);
             } catch (PackageManager.NameNotFoundException gone) { /* uninstalled */ }
-        return out;
-    }
-
-    /** Those in the Recents list that are also alive. */
-    private Set<String> recents(List<String> dump, Set<String> alive) {
-        Pattern start = Pattern.compile("\\* Recent #\\d+:.*");
-        Pattern affinity = Pattern.compile("\\b[AI]=(?:\\d+:)?([A-Za-z0-9_.]+)");
-        Pattern component = Pattern.compile("(?:realActivity|mActivityComponent|cmp)=\\{?([A-Za-z0-9_.]+)/");
-        List<String> tasks = new ArrayList<String>();
-        String found = null;
-        boolean exact = false;
-        for (String line : dump) {
-            if (start.matcher(line.trim()).matches()) {
-                if (found != null) tasks.add(found);
-                Matcher m = affinity.matcher(line);
-                found = m.find() ? m.group(1) : null;
-                exact = false;
-            } else if (!exact) {
-                Matcher m = component.matcher(line);
-                if (m.find()) { found = m.group(1); exact = true; }
-            }
-        }
-        if (found != null) tasks.add(found);
-
-        Set<String> out = new LinkedHashSet<String>();
-        for (String pkg : tasks)
-            if (alive.contains(pkg) && !pkg.equals(getPackageName())
-                    && !pkg.equals("com.android.systemui")) out.add(pkg);
         return out;
     }
 

@@ -98,9 +98,99 @@ public class DockSettings extends Activity {
                         getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("wallpaper", on).apply();
                     }
                 });
+        button("Color options", new View.OnClickListener() {
+            public void onClick(View v) { colorOptions(); }
+        });
         button("Debug options", new View.OnClickListener() {
             public void onClick(View v) { debugOptions(); }
         });
+    }
+
+    /** Bit depth or grayscale for the home screen; turning one on greys out the other. */
+    private void colorOptions() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(0xff000000);
+        LinearLayout main = page;               /* the helpers add to "page": lend them the menu */
+        page = menu;
+
+        /* 4, 8, 16, 32, and 64 where the screen can show more than ordinary colour */
+        final int[] depths = maxDepth() == 64 ? new int[] {4, 8, 16, 32, 64}
+                : new int[] {4, 8, 16, 32};
+        int at = 2;                             /* 16 until chosen */
+        for (int i = 0; i < depths.length; i++)
+            if (depths[i] == prefs.getInt("depth", 16)) at = i;
+
+        final Runnable[] look = new Runnable[1];
+        final SeekBar depthSwitch = toggle("Variable bit color", prefs.getBoolean("depth_on", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("depth_on", on).apply();
+                        look[0].run();
+                    }
+                });
+        final TextView value = text("Color depth: " + depths[at] + "-bit", 16);
+        final SeekBar depth = new SeekBar(this);
+        depth.setMax(depths.length - 1);
+        depth.setProgress(at);
+        depth.setPadding(dp(32), dp(12), dp(32), dp(12));
+        depth.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefs.edit().putInt("depth", depths[progress]).apply();
+                value.setText("Color depth: " + depths[progress] + "-bit");
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        page.addView(value);
+        page.addView(depth, new LinearLayout.LayoutParams(-1, -2));
+        final SeekBar graySwitch = toggle("Grayscale", prefs.getBoolean("gray_on", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("gray_on", on).apply();
+                        look[0].run();
+                    }
+                });
+        TextView info = text("Variable bit color and Grayscale can't be used together: turning one "
+                + "on disables the other.", 12);
+        page.addView(info);
+        page = main;
+
+        look[0] = new Runnable() {
+            public void run() {
+                boolean bits = depthSwitch.getProgress() == 1, gray = graySwitch.getProgress() == 1;
+                available((View) depthSwitch.getParent(), depthSwitch, !gray);
+                available(value, value, bits && !gray);
+                available(depth, depth, bits && !gray);
+                available((View) graySwitch.getParent(), graySwitch, !bits);
+            }
+        };
+        look[0].run();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(menu);
+        AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Color options")
+                .setView(scroll)
+                .setPositiveButton("OK", null)
+                .create();
+        dialog.show();
+        ((View) scroll.getParent()).setBackgroundColor(0xff000000);
+    }
+
+    /** Unavailable controls stay where they are, only darker. */
+    private static void available(View whole, View control, boolean yes) {
+        whole.setAlpha(yes ? 1f : 0.35f);
+        control.setEnabled(yes);
+    }
+
+    /** 64-bit needs Android 9 and a wide-colour or HDR screen. */
+    private int maxDepth() {
+        if (Build.VERSION.SDK_INT < 28) return 32;
+        Display display = getWindowManager().getDefaultDisplay();
+        return display.isWideColorGamut() || display.isHdr() ? 64 : 32;
     }
 
     private void debugOptions() {
@@ -283,8 +373,16 @@ public class DockSettings extends Activity {
         return line;
     }
 
-    /** On/off as a two-position slider, coloured like the size slider. */
-    private SeekBar onOff(String title, boolean on, final Switched action) {
+    /** On/off as a two-position slider, coloured like the size slider, with its lock light. */
+    private SeekBar onOff(String title, boolean on, Switched action) {
+        SeekBar toggle = toggle(title, on, action);
+        ((LinearLayout) toggle.getParent()).addView(lock(toggle, title),
+                new LinearLayout.LayoutParams(lockWidth(this), -2));
+        return toggle;
+    }
+
+    /** The same without a lock light. */
+    private SeekBar toggle(String title, boolean on, final Switched action) {
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
         line.setPadding(0, dp(16), 0, 0);
@@ -306,7 +404,6 @@ public class DockSettings extends Activity {
         });
         line.addView(toggle, new LinearLayout.LayoutParams(dp(96), -2));
         line.addView(state, new LinearLayout.LayoutParams(dp(56), -2));
-        line.addView(lock(toggle, title), new LinearLayout.LayoutParams(lockWidth(this), -2));
         page.addView(line, new LinearLayout.LayoutParams(-1, -2));
         return toggle;
     }

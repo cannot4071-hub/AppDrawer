@@ -31,6 +31,8 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - "Unload off-screen icons" (on by default): keeps only the icons on screen plus one row each
   way.
 - Leaving the home screen always drops the launcher's and dock's icons; they reload when needed.
+- "Color options": home screen bit depth (4, 8, 16, 32, and 64 on wide-colour or HDR screens)
+  or grayscale, one at a time. 4 to 16-bit use 16-bit screen buffers, except over the wallpaper.
 - "Home screen FPS": steps of 5 up to the screen's refresh rate; starts at the full rate.
 - "Rendering": CPU (default) or GPU, separately for the Smart Dock, Dock Settings, the icon
   editor and the DRAM counter. The home screen grid always draws with the CPU.

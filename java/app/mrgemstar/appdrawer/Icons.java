@@ -12,6 +12,7 @@ final class Icons {
         int size = Math.round(dp * c.getResources().getDisplayMetrics().density);
         Bitmap saved = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         if (IconCache.load(c, pkg, "", saved)) return new BitmapDrawable(c.getResources(), saved);
+        saved.recycle();                    /* not saved yet: free it before drawing */
         BitmapDrawable d = (BitmapDrawable) plain(c, pkg, dp);
         IconStyle.apply(c, pkg, d.getBitmap());
         IconCache.save(c, pkg, "", d.getBitmap());

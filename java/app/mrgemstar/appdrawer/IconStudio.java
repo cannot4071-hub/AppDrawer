@@ -216,8 +216,12 @@ public class IconStudio extends Activity {
             return t;
         }
         void open(String heading) {
-            DockSettings.blacken(new AlertDialog.Builder(IconStudio.this, DockSettings.dialogTheme())
-                    .setTitle(heading).setAdapter(this, this).show());
+            AlertDialog shown = new AlertDialog.Builder(IconStudio.this, DockSettings.dialogTheme())
+                    .setTitle(heading).setAdapter(this, this).show();
+            DockSettings.blacken(shown);
+            shown.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                public void onDismiss(DialogInterface d) { System.gc(); }   /* the icons' APKs */
+            });
         }
     }
 

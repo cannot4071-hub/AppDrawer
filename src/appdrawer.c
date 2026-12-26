@@ -36,6 +36,9 @@
 #define KEEP_ROWS 4           /* rows rendered ahead of, and kept behind, the screen */
 #define GC_EVERY 8            /* APKs opened between clean-ups */
 #define KEEP_ROWS_UNLOAD 1    /* the same with "Unload off-screen icons": just enough to scroll into */
+#define BAND_ROWS 48          /* rows converted at a time for 4, 8, 16 and 64-bit */
+#define FMT_565 4
+#define FMT_FP16 22
 #define SELF_PKG "app.mrgemstar.appdrawer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
 
@@ -63,6 +66,11 @@ static int32_t (*g_set_rate)(ANativeWindow *, float, int8_t);
 static int g_edge;                             /* width of each side strip, pixels */
 static int g_rev;                              /* icon style revision */
 static int g_wall;                             /* show the system wallpaper; off by default */
+static int g_bits = 32, g_gray;                /* "Color options" */
+static int g_no64;                             /* this phone refused a 64-bit buffer */
+static uint32_t *g_band;                       /* 32-bit rows waiting to be converted */
+static int g_band_w;
+#include "color.h"
 static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
@@ -829,9 +837,9 @@ static void az_span(int height, int *top, int *span) {
     if (*span < 26) *span = 26;
 }
 
-static void draw_az(const ANativeWindow_Buffer *b) {
+static void draw_az(const ANativeWindow_Buffer *b, int oy, int height) {
     int top, span, w = (int)(AZ_DP * g_density);
-    az_span(b->height, &top, &span);
+    az_span(height, &top, &span);
     static int logged_top = -1, logged_span = -1;       /* the CI test reads this line */
     if (top != logged_top || span != logged_span) {
         logged_top = top; logged_span = span;
@@ -842,7 +850,7 @@ static void draw_az(const ANativeWindow_Buffer *b) {
     if (scale < 1) scale = 1;
     for (int l = 0; l < 26; l++) {
         int x = (w - 5 * scale) / 2;
-        int y = top + span * (2 * l + 1) / 52 - 7 * scale / 2;
+        int y = top + span * (2 * l + 1) / 52 - 7 * scale / 2 - oy;
         uint32_t color = (g_azdrag && l == g_az_last) ? 0xff00c0ffu : 0xffc0c0c0u;  /* yellow */
         for (int row = 0; row < 7 * scale; row++) {
             if (y + row < 0 || y + row >= b->height) continue;
@@ -891,43 +899,106 @@ static void trim_icons(int first_row, int end_row) {
     }
 }
 
-static void draw_frame(void) {
-    ANativeWindow_Buffer b;
-    g_dirty = 0;
-    if (ANativeWindow_lock(g_win, &b, NULL) < 0) { g_dirty = g_resumed; return; }
-    if (b.format != 1 && b.format != 2) { ANativeWindow_unlockAndPost(g_win); return; }
-    relayout(b.width, b.height);
-    clamp_scroll();
+/* Draws the rows of the screen from oy down into b, which may be only a slice of it.
+ * Returns the row after the last visible one. Call with apps_lock. */
+static int draw_scene(const ANativeWindow_Buffer *b, int oy, int height, int sc, int first) {
+    fill_background(b, 0, b->height);
 
-    fill_background(&b, 0, b.height);
-
-    int sc = (int)g_scroll;
-    int first = (sc - g_padtop) / g_rowh;
-    if (first < 0) first = 0;
     int m = (int)(8 * g_density);
     int r;
-    apps_lock();
     for (r = first; ; r++) {
         int ty = g_top + g_padtop + r * g_rowh - sc;
-        if (ty >= b.height || r * g_cols >= g_napps) break;
+        if (ty >= height || r * g_cols >= g_napps) break;
+        ty -= oy;
+        if (ty >= b->height || ty + g_rowh + g_th < 0) continue;     /* not in this slice */
         for (int c = 0; c < g_cols; c++) {
             int i = r * g_cols + c;
             if (i >= g_napps) break;
             int tx = g_left + c * g_cw;
             App *a = &g_apps[i];
             if (i == g_press)
-                highlight(&b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
-            if (a->icon) blit(&b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
-            if (a->text) blit_text(&b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
+                highlight(b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
+            if (a->icon) blit(b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
+            if (a->text) blit_text(b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
                               ty + m + g_icon + m / 2);
             if (g_dim >= 0 && letter_of(a->label) != g_dim)
-                darken(&b, tx, ty, g_cw, g_rowh);
+                darken(b, tx, ty, g_cw, g_rowh);
         }
     }
     /* keep scrolled icons out from under the system bars */
-    fill_background(&b, 0, g_top);
-    fill_background(&b, b.height - g_bot, b.height);
-    if (g_az_on) draw_az(&b);
+    fill_background(b, -oy, g_top - oy);
+    fill_background(b, height - g_bot - oy, height - oy);
+    if (g_az_on) draw_az(b, oy, height);
+    return r;
+}
+
+/* 16 and 64-bit buffers: draw a slice in 32-bit, then convert it into the window. */
+static int draw_converted(const ANativeWindow_Buffer *b, int sc, int first) {
+    if (g_band_w < b->width) {
+        free(g_band);
+        g_band = malloc((size_t)b->width * BAND_ROWS * 4);
+        g_band_w = g_band ? b->width : 0;
+    }
+    int end = first;
+    if (!g_band) return end;
+    for (int oy = 0; oy < b->height; oy += BAND_ROWS) {
+        ANativeWindow_Buffer band = *b;
+        band.bits = g_band;
+        band.stride = b->width;
+        band.height = b->height - oy < BAND_ROWS ? b->height - oy : BAND_ROWS;
+        end = draw_scene(&band, oy, b->height, sc, first);
+        for (int y = 0; y < band.height; y++) {
+            const uint32_t *s = g_band + (size_t)y * b->width;
+            size_t at = (size_t)(oy + y) * b->stride;
+            if (b->format == FMT_565) {
+                uint16_t *d = (uint16_t *)b->bits + at;
+                for (int x = 0; x < b->width; x++) d[x] = to565(tone(s[x], g_bits, g_gray));
+            } else {
+                uint16_t *d = (uint16_t *)b->bits + at * 4;
+                for (int x = 0; x < b->width; x++, d += 4) {
+                    uint32_t p = tone(s[x], g_bits, g_gray);
+                    d[0] = g_half[p & 255];          d[1] = g_half[(p >> 8) & 255];
+                    d[2] = g_half[(p >> 16) & 255];  d[3] = g_half[p >> 24];
+                }
+            }
+        }
+    }
+    return end;
+}
+
+static void apply_format(void);
+
+static void draw_frame(void) {
+    ANativeWindow_Buffer b;
+    g_dirty = 0;
+    if (ANativeWindow_lock(g_win, &b, NULL) < 0) {
+        if (g_bits == 64 && !g_no64) { g_no64 = 1; apply_format(); }  /* fall back to 32 */
+        g_dirty = g_resumed;
+        return;
+    }
+    int direct = b.format == 1 || b.format == 2;
+    if (!direct && b.format != FMT_565 && b.format != FMT_FP16) {
+        ANativeWindow_unlockAndPost(g_win);
+        return;
+    }
+    relayout(b.width, b.height);
+    clamp_scroll();
+
+    int sc = (int)g_scroll;
+    int first = (sc - g_padtop) / g_rowh;
+    if (first < 0) first = 0;
+    int r;
+    apps_lock();
+    if (direct) {
+        r = draw_scene(&b, 0, b.height, sc, first);
+        if (g_gray || g_bits <= 16)            /* gray, or low colour over the wallpaper */
+            for (int y = 0; y < b.height; y++) {
+                uint32_t *d = (uint32_t *)b.bits + (size_t)y * b.stride;
+                for (int x = 0; x < b.width; x++) d[x] = tone(d[x], g_bits, g_gray);
+            }
+    } else {
+        r = draw_converted(&b, sc, first);
+    }
     int moved = first != g_first_row || r != g_end_row || g_cols != g_row_cols;
     g_first_row = first; g_end_row = r; g_row_cols = g_cols; g_row_dir = g_scroll_dir;
     trim_icons(first, r);
@@ -1186,7 +1257,7 @@ static void service(void) {
 
     if (w != g_win) {
         g_win = w;
-        if (w) ANativeWindow_setBuffersGeometry(w, 0, 0, g_wall ? 1 : 2);
+        if (w) apply_format();
         g_dirty = 1;
         atomic_store(&a_win, w);
         if (w) apply_frame_rate();
@@ -1236,11 +1307,31 @@ static void start_dock(const char *action) {
     (*E)->PopLocalFrame(E, NULL);
 }
 
-static void apply_wallpaper(void) {
-    ANativeActivity_setWindowFormat(g_act, g_wall ? 1 : 2);
-    ANativeActivity_setWindowFlags(g_act, g_wall ? 0x00100000u : 0, g_wall ? 0 : 0x00100000u);
-    if (g_win) ANativeWindow_setBuffersGeometry(g_win, 0, 0, g_wall ? 1 : 2);
+/* 16-bit halves the screen buffers; it has no alpha, so not with the wallpaper. */
+static int window_format(void) {
+    if (g_bits == 64 && !g_no64 && sdk() >= 28) return FMT_FP16;
+    if (g_bits <= 16 && !g_wall) return FMT_565;
+    return g_wall ? 1 : 2;
+}
+
+static void apply_format(void) {
+    int format = window_format();
+    ANativeActivity_setWindowFormat(g_act, format);
+    if (g_win) {
+        ANativeWindow_setBuffersGeometry(g_win, 0, 0, format);
+        if (sdk() >= 28) {                     /* say how 64-bit values are to be read */
+            void *lib = dlopen("libandroid.so", RTLD_NOW);
+            int32_t (*space)(ANativeWindow *, int32_t) = lib ? (int32_t (*)(ANativeWindow *, int32_t))
+                dlsym(lib, "ANativeWindow_setBuffersDataSpace") : NULL;
+            if (space) space(g_win, format == FMT_FP16 ? SCRGB_DATASPACE : 0);
+        }
+    }
     g_dirty = 1;
+}
+
+static void apply_wallpaper(void) {
+    ANativeActivity_setWindowFlags(g_act, g_wall ? 0x00100000u : 0, g_wall ? 0 : 0x00100000u);
+    apply_format();
 }
 
 /* The home screen is gone: give its pixels back now instead of at Android's leisure. */
@@ -1254,6 +1345,8 @@ static void release_memory(void) {
     g_first_row = g_end_row = 0;               /* nothing for the loader to fetch */
     g_gen++;
     apps_unlock();
+    free(g_band);
+    g_band = NULL; g_band_w = 0;
     collect_garbage(E);
     release_pages();
 }
@@ -1305,7 +1398,7 @@ static void set_fps(int chosen) {
 
 /* The edge settings, written by DockSettings.java. */
 static void read_prefs(void) {
-    if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
+    if ((*E)->PushLocalFrame(E, 24)) { jex(); return; }
     jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
     jobject prefs = OBJ(g_act->clazz, mid(Act, "getSharedPreferences",
         "(Ljava/lang/String;I)Landroid/content/SharedPreferences;"), STR("dock"), (jint)0);
@@ -1329,6 +1422,12 @@ static void read_prefs(void) {
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("unload"), 1) != 0;
         int fps = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("fps"), (jint)-1);
+        int depth_on = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("depth_on"), 0) != 0;
+        int depth = (*E)->CallIntMethod(E, prefs,
+            mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("depth"), (jint)16);
+        int gray = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("gray_on"), 0) != 0;
         if (!jex()) {
             g_unload = unload;
             apps_lock();
@@ -1344,6 +1443,11 @@ static void read_prefs(void) {
             g_gen++;
             apps_unlock();
             g_dirty = 1;
+        }
+        if (!jex()) {
+            int bits = depth_on ? depth : 32;
+            gray = gray && !depth_on;           /* only one of the two at a time */
+            if (bits != g_bits || gray != g_gray) { g_bits = bits; g_gray = gray; apply_format(); }
         }
         if (!jex() && wall != g_wall) { g_wall = wall; apply_wallpaper(); }
         if (!jex() && (on != g_edge_on || px != g_edge_px || az != g_az_on || az_h != g_az_h)) {
@@ -1436,6 +1540,8 @@ static void *render_thread(void *arg) {
     if (loading) pthread_join(g_loader, NULL);
     free_apps(g_apps, g_napps);
     g_apps = NULL; g_napps = 0;
+    free(g_band);
+    g_band = NULL; g_band_w = 0;
     (*vm)->DetachCurrentThread(vm);
     return NULL;
 }
@@ -1501,6 +1607,8 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_styled, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
     g_edge_on = 1; g_edge_px = -1; g_wall = 0;
+    g_bits = 32; g_gray = 0; g_no64 = 0;
+    color_tables();
     g_unload = 1; g_keep = KEEP_ROWS_UNLOAD; g_fps = 0; g_period = g_next = 0;
     g_az_on = 1; g_az_h = -1; g_azdrag = 0; g_dim = -1;
     atomic_store(&a_labelw, 0);
