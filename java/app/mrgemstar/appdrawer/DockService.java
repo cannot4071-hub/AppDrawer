@@ -39,6 +39,49 @@ public class DockService extends Service {
     private String note = "Loading\u2026";
 
     private boolean touching, busy;
+    private boolean atHome;            /* our launcher is on screen, as it last told us */
+    private boolean revealing;         /* this gesture started on the hidden button */
+    private final Runnable hide = new Runnable() {
+        public void run() {
+            if (bar == null) return;
+            bar.setVisibility(View.INVISIBLE);
+            addTapZone();
+        }
+    };
+    private View tapZone;              /* only exists while the button is hidden */
+
+    /** Optional: a tap anywhere down the right side brings the button back. */
+    private void addTapZone() {
+        if (tapZone != null || !getSharedPreferences("dock", MODE_PRIVATE).getBoolean("tapzone", false))
+            return;
+        tapZone = new View(this);
+        tapZone.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                ui.post(new Runnable() {             /* not while it is handling the touch */
+                    public void run() { arm(); }
+                });
+            }
+        });
+        wm.addView(tapZone, params(DockSettings.tapWidth(this),
+                WindowManager.LayoutParams.MATCH_PARENT, 0));
+    }
+
+    private void removeTapZone() {
+        if (tapZone == null) return;
+        wm.removeView(tapZone);
+        tapZone = null;
+    }
+
+    /** Show the button, then start the one-shot timer if it is allowed to go away. */
+    private void arm() {
+        if (bar == null) return;
+        ui.removeCallbacks(hide);
+        removeTapZone();
+        bar.setVisibility(View.VISIBLE);
+        SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        if (prefs.getBoolean("autohide", false) && !atHome && panel == null && !touching)
+            ui.postDelayed(hide, prefs.getInt("hide_ms", 2000));
+    }
     private TextView ram;
     private boolean showUsed;
     private final Runnable poll = new Runnable() {          /* keeps the handle up to date */
@@ -54,6 +97,7 @@ public class DockService extends Service {
     private void updateHandle() {
         if (handle == null || panel != null || touching) return;
         handle.setVisibility(View.VISIBLE);
+        arm();
     }
 
     private static class App {
@@ -83,6 +127,10 @@ public class DockService extends Service {
             on = true;
         }
         styleHandle();                  /* again each start: the setting may have changed */
+        String action = i == null ? null : i.getAction();   /* sent by the launcher */
+        if ("app.mrgemstar.appdrawer.DOCK".equals(action)) atHome = true;
+        else if ("app.mrgemstar.appdrawer.DOCK_AWAY".equals(action)) atHome = false;
+        arm();
         showBootNotice();
         return START_STICKY;
     }
@@ -122,6 +170,9 @@ public class DockService extends Service {
         on = false;
         ui.removeCallbacks(poll);
         removePanel();
+        ui.removeCallbacks(hide);
+        removeTapZone();
+        bar = null;
         if (notice != null) notice.dismiss();
         worker.shutdown();
         if (handle != null) wm.removeView(handle);
@@ -170,6 +221,20 @@ public class DockService extends Service {
                 if (e.getActionMasked() == MotionEvent.ACTION_DOWN) touching = true;
                 if (e.getActionMasked() == MotionEvent.ACTION_UP
                         || e.getActionMasked() == MotionEvent.ACTION_CANCEL) touching = false;
+                /* hidden: the window stays but draws nothing. A swipe only brings it back. */
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    revealing = bar.getVisibility() != View.VISIBLE;
+                    ui.removeCallbacks(hide);
+                }
+                if (revealing) {
+                    if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        x0 = e.getRawX(); y0 = e.getRawY();
+                    } else if (Math.abs(x0 - e.getRawX()) > dp(6) || Math.abs(dy) > dp(6)) {
+                        bar.setVisibility(View.VISIBLE);
+                    }
+                    if (!touching && bar.getVisibility() == View.VISIBLE) arm();
+                    return true;
+                }
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         x0 = e.getRawX(); y0 = e.getRawY(); startY = handleAt.y; mode = 0;
@@ -194,6 +259,7 @@ public class DockService extends Service {
                         if (mode == 1) settle(false);
                         break;
                 }
+                if (!touching) arm();
                 return true;
             }
         });

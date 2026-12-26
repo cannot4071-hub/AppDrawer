@@ -79,6 +79,7 @@ public class DockSettings extends Activity {
             }
         });
         handleSettings();
+        hideSettings();
         edgeSettings();
     }
 
@@ -188,6 +189,99 @@ public class DockSettings extends Activity {
                 });
         page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
         if (toggle.getProgress() == 1) holder.addView(new EdgeControls(this));
+    }
+
+    /** Auto-hide the dock button. The home screen always keeps it. */
+    private void hideSettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        final SeekBar toggle = onOff("Auto-hide dock button", prefs.getBoolean("autohide", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("autohide", on).apply();
+                        holder.removeAllViews();
+                        if (on) addHideTime(holder);
+                        applyDock();
+                    }
+                });
+        page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
+        if (toggle.getProgress() == 1) addHideTime(holder);
+    }
+
+    private void addHideTime(LinearLayout holder) {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        int ms = prefs.getInt("hide_ms", 2000);
+        final TextView value = text("Hide after " + ms + " ms", 16);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(45);                                  /* 500 to 5000 ms, steps of 100 */
+        bar.setProgress((ms - 500) / 100);
+        bar.setPadding(dp(32), dp(12), dp(32), dp(12));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                int chosen = 500 + progress * 100;
+                value.setText("Hide after " + chosen + " ms");
+                prefs.edit().putInt("hide_ms", chosen).apply();
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { applyDock(); }
+        });
+        holder.addView(value);
+        holder.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        tapSettings(holder);
+    }
+
+    /** Width of the tap area: always between the button's width + 1 and + 200 pixels. */
+    static int tapWidth(Context c) {
+        int min = handleWidth(c) + 1;
+        int chosen = c.getSharedPreferences("dock", MODE_PRIVATE).getInt("tap_px", 80);
+        return Math.max(min, Math.min(min + 199, chosen));
+    }
+
+    /** Lives inside the auto-hide section, so it only shows while auto-hide is on. */
+    private void tapSettings(LinearLayout parent) {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        final SeekBar toggle = onOff("Tap right side to show", prefs.getBoolean("tapzone", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("tapzone", on).apply();
+                        holder.removeAllViews();
+                        if (on) addTapWidth(holder);
+                        applyDock();
+                    }
+                });
+        View line = (View) toggle.getParent();           /* onOff() puts it on the page */
+        page.removeView(line);
+        parent.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(holder, new LinearLayout.LayoutParams(-1, -2));
+        if (toggle.getProgress() == 1) addTapWidth(holder);
+    }
+
+    private void addTapWidth(LinearLayout holder) {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final int min = handleWidth(this) + 1;
+        final TextView value = text("Tap area: " + tapWidth(this) + " px", 16);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(199);
+        bar.setProgress(tapWidth(this) - min);
+        bar.setPadding(dp(32), dp(12), dp(32), dp(12));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefs.edit().putInt("tap_px", min + progress).apply();
+                value.setText("Tap area: " + (min + progress) + " px");
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { applyDock(); }
+        });
+        holder.addView(value);
+        holder.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void applyDock() {
+        if (DockSetup.allowed(this)) startService(new Intent(this, DockService.class));
     }
 
     private void button(String label, View.OnClickListener action) {

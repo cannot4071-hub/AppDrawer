@@ -1027,6 +1027,8 @@ static void init_choreographer(void) {
     if (get && g_post_frame) g_chor = get();
 }
 
+static void start_dock(const char *action);
+
 /* One pass: sync with the UI thread, handle input, ask for a frame. */
 static void service(void) {
     lock();
@@ -1054,6 +1056,8 @@ static void service(void) {
         g_check = 1; g_scroll = 0; g_vel = 0; g_touching = 0; g_dragging = 0; g_press = -1;
         g_azdrag = 0; g_dim = -1;
     }
+    if (g_resumed && !resumed && !g_quit)        /* leaving home: the dock may auto-hide */
+        start_dock("app.mrgemstar.appdrawer.DOCK_AWAY");
     g_resumed = resumed;
     if (redraw) g_dirty = 1;
     if (atomic_exchange(&a_loaded, 0)) g_dirty = 1;
@@ -1075,9 +1079,9 @@ static void service(void) {
 }
 
 /* (Re)start the dock; it stops itself if its permissions are missing. */
-static void start_dock(void) {
+static void start_dock(const char *action) {
     if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
-    jobject it = (*E)->NewObject(E, j.Intent, j.intentNew, STR("app.mrgemstar.appdrawer.DOCK"));
+    jobject it = (*E)->NewObject(E, j.Intent, j.intentNew, STR(action));
     OBJ(it, j.setClassName, STR(SELF_PKG), STR(SELF_PKG ".DockService"));
     jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
     OBJ(g_act->clazz, mid(Act, "startService",
@@ -1155,7 +1159,7 @@ static void *render_thread(void *arg) {
     while (!g_quit) {
         if (g_check && g_win && g_resumed) {
             g_check = 0;
-            start_dock();
+            start_dock("app.mrgemstar.appdrawer.DOCK");
             read_prefs();
             refresh_apps();
             service();
