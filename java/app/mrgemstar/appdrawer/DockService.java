@@ -132,8 +132,22 @@ public class DockService extends Service {
         if ("app.mrgemstar.appdrawer.DOCK".equals(action)) atHome = true;
         else if ("app.mrgemstar.appdrawer.DOCK_AWAY".equals(action)) atHome = false;
         arm();
+        memoryCounter();
         showBootNotice();
         return START_STICKY;
+    }
+
+    private MemoryCounter counter;      /* stays null, and unloaded, while switched off */
+
+    private void memoryCounter() {
+        SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        if (prefs.getBoolean("mem_on", false)) {
+            if (counter == null) counter = new MemoryCounter(this, overlayType());
+            counter.update(prefs.getInt("mem_ms", 1000), atHome);
+        } else if (counter != null) {
+            counter.remove();
+            counter = null;
+        }
     }
 
     private AlertDialog notice;
@@ -173,6 +187,8 @@ public class DockService extends Service {
         removePanel();
         ui.removeCallbacks(hide);
         removeTapZone();
+        if (counter != null) counter.remove();
+        counter = null;
         bar = null;
         if (notice != null) notice.dismiss();
         worker.shutdown();

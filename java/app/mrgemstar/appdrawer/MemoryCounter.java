@@ -1,0 +1,93 @@
+package app.mrgemstar.appdrawer;
+
+import android.content.Context;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.os.*;
+import android.view.*;
+import android.widget.TextView;
+import java.util.Locale;
+
+/**
+ * Small readout in the top-left corner: the memory (PSS) of App Drawer's own process, which
+ * holds the launcher, the Smart Dock and this counter. Only created while the option is on.
+ */
+final class MemoryCounter {
+    /* Android 12+ drops touches under another app's overlay if it is more opaque than this */
+    private static final float MAX_PASS_THROUGH = 0.8f;
+
+    private final Context context;
+    private final WindowManager wm;
+    private final TextView view;
+    private final WindowManager.LayoutParams at;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final HandlerThread thread = new HandlerThread("memory-counter",
+            android.os.Process.THREAD_PRIORITY_BACKGROUND);
+    private final Handler worker;                       /* reading PSS takes a few ms */
+    private volatile int everyMs = 1000;
+    private boolean removed;
+
+    private final Runnable measure = new Runnable() {
+        public void run() {
+            PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (power.isInteractive()) {                /* nothing to show with the screen off */
+                Debug.MemoryInfo info = new Debug.MemoryInfo();
+                Debug.getMemoryInfo(info);
+                final String text = String.format(Locale.US, "%.1f MB", info.getTotalPss() / 1024f);
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (!removed) view.setText(text);
+                    }
+                });
+            }
+            worker.postDelayed(this, everyMs);
+        }
+    };
+
+    MemoryCounter(Context c, int windowType) {
+        context = c;
+        wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
+        view = new TextView(c);
+        view.setTypeface(Typeface.createFromAsset(c.getAssets(), "repet___.ttf"));
+        view.setTextSize(11);
+        view.setTextColor(0xffffffff);
+        view.setSingleLine(true);
+        int side = (int) (3 * c.getResources().getDisplayMetrics().density);
+        view.setPadding(side, 0, side, 0);
+        view.setText("-- MB");
+        /* never takes focus or touches: taps go to whatever is underneath */
+        at = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT, windowType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT);
+        at.gravity = Gravity.LEFT | Gravity.TOP;        /* just below the status bar */
+        background(false);
+        wm.addView(view, at);
+        thread.start();
+        worker = new Handler(thread.getLooper());
+    }
+
+    /** (Re)start with a new interval, and the look for home screen or another app. */
+    void update(int ms, boolean home) {
+        everyMs = ms;
+        background(home);
+        wm.updateViewLayout(view, at);
+        worker.removeCallbacks(measure);
+        worker.post(measure);
+    }
+
+    /** Solid black at home. Over apps the black is 50% as seen on screen. */
+    private void background(boolean home) {
+        boolean limited = !home && Build.VERSION.SDK_INT >= 31;
+        at.alpha = limited ? MAX_PASS_THROUGH : 1f;
+        float black = home ? 1f : 0.5f / at.alpha;
+        view.setBackgroundColor((int) (black * 255) << 24);
+    }
+
+    void remove() {
+        removed = true;
+        worker.removeCallbacks(measure);
+        thread.quit();
+        wm.removeView(view);
+    }
+}

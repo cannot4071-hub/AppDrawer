@@ -25,6 +25,8 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - Dock Settings (app icon): the dock shortcut, and "Edge scroll space" on/off with its width
   (1 to 400 px per side; very large values are limited so one column of icons remains).
 - "Classic dock style" (on by default) gives the Smart Dock an old Android look.
+- "DRAM usage counter" (off by default): App Drawer's own memory (PSS) in the top-left corner,
+  updated every 200 to 2000 ms. Needs "Display over other apps".
 - Smart Dock: drag the handle at least 40% of the way out. A tap does nothing.
 - Android 5 and 6: the dock lists running apps without Shizuku or root, but can only close them
   in the background (a full force stop still needs root).
@@ -47,6 +49,9 @@ Widgets, shortcuts, wallpaper, notification dots, folders, work-profile apps.
 ## Third party
 `thirdparty/shizuku/` is the Shizuku-API client (see its LICENSE), lightly edited to
 drop androidx annotations and Sui, plus its generated AIDL classes.
+
+`thirdparty/TepidMonkey/` is the Repetition Scrolling font by Tepid Monkey Fonts, unaltered,
+with its ReadMe.txt (both are also packaged in the APK).
 
 ## Source
 - `src/appdrawer.c`        the launcher

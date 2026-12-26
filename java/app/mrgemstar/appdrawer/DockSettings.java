@@ -82,6 +82,7 @@ public class DockSettings extends Activity {
         hideSettings();
         edgeSettings();
         iconSettings();
+        memorySettings();
         onOff("Use wallpaper", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("wallpaper", false),
                 new Switched() {
                     public void to(boolean on) {
@@ -289,6 +290,45 @@ public class DockSettings extends Activity {
 
     private void applyDock() {
         if (DockSetup.allowed(this)) startService(new Intent(this, DockService.class));
+    }
+
+    /** Off by default; the interval slider only exists while it is on. */
+    private void memorySettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        final SeekBar toggle = onOff("DRAM usage counter", prefs.getBoolean("mem_on", false),
+                new Switched() {
+                    public void to(boolean on) {
+                        prefs.edit().putBoolean("mem_on", on).apply();
+                        holder.removeAllViews();
+                        if (on) addMemoryInterval(holder);
+                        applyDock();
+                    }
+                });
+        page.addView(holder, new LinearLayout.LayoutParams(-1, -2));
+        if (toggle.getProgress() == 1) addMemoryInterval(holder);
+    }
+
+    private void addMemoryInterval(LinearLayout holder) {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        int ms = prefs.getInt("mem_ms", 1000);
+        final TextView value = text("Update every " + ms + " ms", 16);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(36);                                  /* 200 to 2000 ms, steps of 50 */
+        bar.setProgress((ms - 200) / 50);
+        bar.setPadding(dp(32), dp(12), dp(32), dp(12));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                int chosen = 200 + progress * 50;
+                value.setText("Update every " + chosen + " ms");
+                prefs.edit().putInt("mem_ms", chosen).apply();
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { applyDock(); }
+        });
+        holder.addView(value);
+        holder.addView(bar, new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** The editor is only reachable while icon styling is on. */
