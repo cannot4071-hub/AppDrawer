@@ -195,9 +195,10 @@ public class DockService extends Service {
             counter.remove();
             counter = null;
         }
-        if (prefs.getBoolean("mem_on", false)) {
+        boolean memory = prefs.getBoolean("mem_on", false), fps = prefs.getBoolean("fps_on", false);
+        if (memory || fps) {
             if (counter == null) counter = new MemoryCounter(this, overlayType(), gpu);
-            counter.update(prefs.getInt("mem_ms", 1000), atHome);
+            counter.update(prefs.getInt("mem_ms", 1000), atHome, memory, fps);
         } else if (counter != null) {
             counter.remove();
             counter = null;

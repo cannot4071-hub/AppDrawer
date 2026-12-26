@@ -67,6 +67,8 @@ static int g_edge;                             /* width of each side strip, pixe
 static int g_rev;                              /* icon style revision */
 static int g_wall;                             /* show the system wallpaper; off by default */
 static int g_bits = 32, g_gray;                /* "Color options" */
+static int g_small = -1;   /* icons held as 16-bit, for a 16-bit screen; -1: not decided */
+static jclass g_fpscls; static jfieldID g_fpsid; static jint g_frames;
 static int g_no64;                             /* this phone refused a 64-bit buffer */
 static uint32_t *g_band;                       /* 32-bit rows waiting to be converted */
 static int g_band_w;
@@ -293,6 +295,14 @@ static void init_jni(void) {
         j.IconStyle = global(style);
         j.style = smid(j.IconStyle, "style", "(Landroid/content/Context;"
                        "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)V");
+    }
+
+    jobject fps = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;"), STR("app.mrgemstar.appdrawer.Fps"));
+    if (!jex() && fps) {
+        g_fpscls = global(fps);
+        g_fpsid = (*E)->GetStaticFieldID(E, g_fpscls, "frames", "I");
+        jex();
     }
 
     jobject cache = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
@@ -572,6 +582,20 @@ static void *loader_thread(void *arg) {
             (*env)->DeleteLocalRef(env, ri);
         }
         apps_lock();
+        if (icon && g_small == 1) {
+            size_t px = (size_t)g_icon * g_icon;
+            uint16_t *s = malloc(px * 2);
+            if (s) for (size_t k = 0; k < px; k++) {
+                uint32_t p = icon[k];
+                s[k] = 0;                              /* 0 = see-through */
+                if (p >> 24) {
+                    s[k] = to565(tone(p | 0xff000000u, g_bits, g_gray));
+                    if (!s[k]) s[k] = 1;
+                }
+            }
+            free(icon);
+            icon = (uint32_t *)s;
+        }
         /* the list may have changed, or the row scrolled far away, meanwhile */
         if (gen == g_gen && g_apps[i].tried) {
             if (icon) { free(g_apps[i].icon); g_apps[i].icon = icon; icon = NULL; }
@@ -736,10 +760,30 @@ static inline uint8x8_t over8(uint8x8_t s, uint8x8_t d, uint8x8_t ia) {
 }
 #endif
 
+/* 16-bit screen: draw straight into it, converting only the pixels that need blending */
+static inline uint32_t from565(uint16_t v) {
+    uint32_t r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+    return 0xff000000u | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+}
+static inline uint16_t mix565(uint32_t src, uint16_t under) {
+    return to565(tone(over(src, from565(under)), g_bits, g_gray));
+}
+static inline uint16_t *row565(const ANativeWindow_Buffer *b, int y) {
+    return (uint16_t *)b->bits + (size_t)y * b->stride;
+}
+
 static void blit(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int sh, int x, int y) {
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = x + sw > b->width ? b->width - x : sw;
     int y1 = y + sh > b->height ? b->height - y : sh;
+    if (b->format == FMT_565) {
+        for (int r = y0; r < y1; r++) {
+            uint16_t *d = row565(b, y + r) + x;
+            const uint16_t *s = (const uint16_t *)src + (size_t)r * sw;
+            for (int c = x0; c < x1; c++) if (s[c]) d[c] = s[c];
+        }
+        return;
+    }
     for (int r = y0; r < y1; r++) {
         uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
         const uint32_t *s = src + (size_t)r * sw;
@@ -762,6 +806,17 @@ static void blit_text(const ANativeWindow_Buffer *b, const uint8_t *src, int sw,
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = x + sw > b->width ? b->width - x : sw;
     int y1 = y + sh > b->height ? b->height - y : sh;
+    if (b->format == FMT_565) {
+        for (int r = y0; r < y1; r++) {
+            uint16_t *d = row565(b, y + r) + x;
+            const uint8_t *s = src + (size_t)r * sw;
+            for (int c = x0; c < x1; c++) {
+                if (s[c] == 255) d[c] = 0xffff;
+                else if (s[c]) d[c] = mix565(s[c] * 0x01010101u, d[c]);
+            }
+        }
+        return;
+    }
     for (int r = y0; r < y1; r++) {
         uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
         const uint8_t *s = src + (size_t)r * sw;
@@ -792,6 +847,10 @@ static void highlight(const ANativeWindow_Buffer *b, int x, int y, int w, int h,
             if (px < 0 || px >= b->width) continue;
             int dx = c < rad ? rad - c : (c >= w - rad ? c - (w - rad - 1) : 0);
             if (dx * dx + dy * dy > rad * rad) continue;
+            if (b->format == FMT_565) {
+                row565(b, py)[px] = mix565(0x1e1e1e1eu, row565(b, py)[px]);
+                continue;
+            }
             uint32_t *d = (uint32_t *)b->bits + (size_t)py * b->stride + px;
             *d = over(0x1e1e1e1eu, *d);
         }
@@ -803,6 +862,10 @@ static void fill_background(const ANativeWindow_Buffer *b, int from, int to) {
     if (from < 0) from = 0;
     if (to > b->height) to = b->height;
     for (int y = from; y < to; y++) {
+        if (b->format == FMT_565) {
+            memset(row565(b, y), 0, (size_t)b->width * 2);
+            continue;
+        }
         uint32_t c = g_wall ? 0 : 0xff000000u;
         uint32_t *d = (uint32_t *)b->bits + (size_t)y * b->stride;
         for (int x = 0; x < b->width; x++) d[x] = c;
@@ -819,6 +882,12 @@ static int letter_of(const char *s) {
 /* a quarter of the brightness, in place */
 static void darken(const ANativeWindow_Buffer *b, int x, int y, int w, int h) {
     for (int py = y < 0 ? 0 : y; py < y + h && py < b->height; py++) {
+        if (b->format == FMT_565) {
+            uint16_t *s = row565(b, py);
+            for (int px = x < 0 ? 0 : x; px < x + w && px < b->width; px++)
+                s[px] = (s[px] >> 2) & 0x39e7;
+            continue;
+        }
         uint32_t *d = (uint32_t *)b->bits + (size_t)py * b->stride;
         for (int px = x < 0 ? 0 : x; px < x + w && px < b->width; px++)
             d[px] = ((192 + (d[px] >> 26)) << 24) | ((d[px] >> 2) & 0x003f3f3fu);
@@ -856,7 +925,11 @@ static void draw_az(const ANativeWindow_Buffer *b, int oy, int height) {
             if (y + row < 0 || y + row >= b->height) continue;
             uint32_t *d = (uint32_t *)b->bits + (size_t)(y + row) * b->stride;
             for (int col = 0; col < 5 * scale; col++)
-                if (AZ_FONT[l][row / scale] & (16 >> (col / scale))) d[x + col] = color;
+                if (AZ_FONT[l][row / scale] & (16 >> (col / scale))) {
+                    if (b->format == FMT_565)
+                        row565(b, y + row)[x + col] = to565(tone(color, g_bits, g_gray));
+                    else d[x + col] = color;
+                }
         }
     }
 }
@@ -918,7 +991,8 @@ static int draw_scene(const ANativeWindow_Buffer *b, int oy, int height, int sc,
             App *a = &g_apps[i];
             if (i == g_press)
                 highlight(b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
-            if (a->icon) blit(b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
+            if (a->icon && g_small == (b->format == FMT_565))
+                blit(b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
             if (a->text) blit_text(b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
                               ty + m + g_icon + m / 2);
             if (g_dim >= 0 && letter_of(a->label) != g_dim)
@@ -950,10 +1024,7 @@ static int draw_converted(const ANativeWindow_Buffer *b, int sc, int first) {
         for (int y = 0; y < band.height; y++) {
             const uint32_t *s = g_band + (size_t)y * b->width;
             size_t at = (size_t)(oy + y) * b->stride;
-            if (b->format == FMT_565) {
-                uint16_t *d = (uint16_t *)b->bits + at;
-                for (int x = 0; x < b->width; x++) d[x] = to565(tone(s[x], g_bits, g_gray));
-            } else {
+            {
                 uint16_t *d = (uint16_t *)b->bits + at * 4;
                 for (int x = 0; x < b->width; x++, d += 4) {
                     uint32_t p = tone(s[x], g_bits, g_gray);
@@ -967,6 +1038,21 @@ static int draw_converted(const ANativeWindow_Buffer *b, int sc, int first) {
 }
 
 static void apply_format(void);
+
+static void match_icons(int small) {
+    if (small == g_small) return;
+    apps_lock();
+    g_small = small;
+    for (int i = 0; i < g_napps; i++) {
+        free(g_apps[i].icon);
+        g_apps[i].icon = NULL;
+        g_apps[i].tried = 0;
+    }
+    g_gen++;
+    apps_unlock();
+    if (small) { free(g_band); g_band = NULL; g_band_w = 0; }
+    release_pages();
+}
 
 static void draw_frame(void) {
     ANativeWindow_Buffer b;
@@ -983,6 +1069,7 @@ static void draw_frame(void) {
     }
     relayout(b.width, b.height);
     clamp_scroll();
+    match_icons(b.format == FMT_565);
 
     int sc = (int)g_scroll;
     int first = (sc - g_padtop) / g_rowh;
@@ -996,6 +1083,8 @@ static void draw_frame(void) {
                 uint32_t *d = (uint32_t *)b.bits + (size_t)y * b.stride;
                 for (int x = 0; x < b.width; x++) d[x] = tone(d[x], g_bits, g_gray);
             }
+    } else if (b.format == FMT_565) {
+        r = draw_scene(&b, 0, b.height, sc, first);
     } else {
         r = draw_converted(&b, sc, first);
     }
@@ -1007,6 +1096,7 @@ static void draw_frame(void) {
     apps_unlock();
     if (moved || missing) wake_loader();
     ANativeWindow_unlockAndPost(g_win);
+    if (g_fpsid) (*E)->SetStaticIntField(E, g_fpscls, g_fpsid, ++g_frames);
 }
 
 /* ---------- input ---------- */
@@ -1310,12 +1400,13 @@ static void start_dock(const char *action) {
 /* 16-bit halves the screen buffers; it has no alpha, so not with the wallpaper. */
 static int window_format(void) {
     if (g_bits == 64 && !g_no64 && sdk() >= 28) return FMT_FP16;
-    if (g_bits <= 16 && !g_wall) return FMT_565;
+    if ((g_bits <= 16 || g_gray) && !g_wall) return FMT_565;
     return g_wall ? 1 : 2;
 }
 
 static void apply_format(void) {
     int format = window_format();
+    apps_lock(); g_small = -1; apps_unlock();     /* re-tone the icons */
     ANativeActivity_setWindowFormat(g_act, format);
     if (g_win) {
         ANativeWindow_setBuffersGeometry(g_win, 0, 0, format);

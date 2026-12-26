@@ -27,14 +27,32 @@ final class MemoryCounter {
     private final Handler worker;                       /* reading PSS takes a few ms */
     private volatile int everyMs = 1000;
     private boolean removed;
+    private volatile boolean showMemory, showFps, atHome;
+    private int lastFrames, fps;
+    private long lastAt;
 
     private final Runnable measure = new Runnable() {
         public void run() {
             PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             if (power.isInteractive()) {                /* nothing to show with the screen off */
-                Debug.MemoryInfo info = new Debug.MemoryInfo();
-                Debug.getMemoryInfo(info);
-                final String text = String.format(Locale.US, "%.1f MB", info.getTotalPss() / 1024f);
+                StringBuilder out = new StringBuilder();
+                if (showMemory) {
+                    Debug.MemoryInfo info = new Debug.MemoryInfo();
+                    Debug.getMemoryInfo(info);
+                    out.append(String.format(Locale.US, "%.1f MB", info.getTotalPss() / 1024f));
+                }
+                if (showFps) {
+                    long now = SystemClock.uptimeMillis(), passed = now - lastAt;
+                    if (passed >= everyMs / 2) {       /* too short a sample: keep the last */
+                        int frames = Fps.frames;
+                        fps = (int) ((frames - lastFrames) * 1000L / passed);
+                        lastFrames = frames;
+                        lastAt = now;
+                    }
+                    if (out.length() > 0) out.append('\n');
+                    out.append(atHome ? fps : 0).append(" FPS");
+                }
+                final String text = out.toString();
                 ui.post(new Runnable() {
                     public void run() {
                         if (!removed) view.setText(text);
@@ -53,10 +71,10 @@ final class MemoryCounter {
         view.setTypeface(Typeface.createFromAsset(c.getAssets(), "repet___.ttf"));
         view.setTextSize(11);
         view.setTextColor(0xffffffff);
-        view.setSingleLine(true);
+        view.setIncludeFontPadding(true);
         int side = (int) (3 * c.getResources().getDisplayMetrics().density);
         view.setPadding(side, 0, side, 0);
-        view.setText("-- MB");
+        view.setText("");
         /* never takes focus or touches: taps go to whatever is underneath */
         at = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT, windowType,
@@ -72,7 +90,10 @@ final class MemoryCounter {
     }
 
     /** (Re)start with a new interval, and the look for home screen or another app. */
-    void update(int ms, boolean home) {
+    void update(int ms, boolean home, boolean memory, boolean frames) {
+        showMemory = memory;
+        showFps = frames;
+        atHome = home;
         everyMs = ms;
         background(home);
         wm.updateViewLayout(view, at);
