@@ -19,6 +19,7 @@ public class IconStudio extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        DockSettings.useRenderer(this, "gpu_icons");
         if (b != null) { key = b.getString("key"); title = b.getString("title"); }
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -215,8 +216,8 @@ public class IconStudio extends Activity {
             return t;
         }
         void open(String heading) {
-            new AlertDialog.Builder(IconStudio.this, DockSettings.dialogTheme())
-                    .setTitle(heading).setAdapter(this, this).show();
+            DockSettings.blacken(new AlertDialog.Builder(IconStudio.this, DockSettings.dialogTheme())
+                    .setTitle(heading).setAdapter(this, this).show());
         }
     }
 

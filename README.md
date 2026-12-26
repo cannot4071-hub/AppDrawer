@@ -27,6 +27,11 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - "Classic dock style" (on by default) gives the Smart Dock an old Android look.
 - "DRAM usage counter" (off by default): App Drawer's own memory (PSS) in the top-left corner,
   updated every 200 to 2000 ms. Needs "Display over other apps".
+- "Unload off-screen icons" (on by default): keeps only the icons on screen plus one row each
+  way, and drops them all when you leave the home screen.
+- "Home screen FPS": steps of 5 up to the screen's refresh rate; starts at about 80% of it.
+- "Rendering": CPU (default) or GPU, separately for the Smart Dock, Dock Settings, the icon
+  editor and the DRAM counter. The home screen grid always draws with the CPU.
 - Smart Dock: drag the handle at least 40% of the way out. A tap does nothing.
 - Android 5 and 6: the dock lists running apps without Shizuku or root, but can only close them
   in the background (a full force stop still needs root).

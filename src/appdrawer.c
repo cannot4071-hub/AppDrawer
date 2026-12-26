@@ -31,6 +31,7 @@
 #define EDGE_DP 32            /* default width of each scroll strip */
 #define EDGE_OFF_PX 20        /* the dead strip used when the setting is off */
 #define KEEP_ROWS 4           /* rows rendered ahead of, and kept behind, the screen */
+#define KEEP_ROWS_UNLOAD 1    /* the same with "Unload off-screen icons": just enough to scroll into */
 #define SELF_PKG "app.mrgemstar.appdrawer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AppDrawer", __VA_ARGS__)
 
@@ -50,6 +51,11 @@ static ANativeWindow *g_win;
 static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
+static int g_unload = 1;                       /* from Dock Settings */
+static int g_keep = KEEP_ROWS_UNLOAD;          /* guarded by s_apps_lock */
+static int g_fps;                              /* chosen home screen rate */
+static double g_period, g_next;                /* 0: every vsync; else when to draw next */
+static int32_t (*g_set_rate)(ANativeWindow *, float, int8_t);
 static int g_edge;                             /* width of each side strip, pixels */
 static int g_rev;                              /* icon style revision */
 static int g_wall;                             /* show the system wallpaper; off by default */
@@ -453,7 +459,7 @@ static int first_missing(int from, int to) {
 /* On screen first, then the way we are scrolling, then behind. Call with apps_lock. */
 static int next_wanted(void) {
     int a = g_first_row * g_row_cols, b = g_end_row * g_row_cols;
-    int keep = KEEP_ROWS * g_row_cols;
+    int keep = g_keep * g_row_cols;
     if (b <= a) return -1;
     int i = first_missing(a, b);
     if (i < 0) i = g_row_dir >= 0 ? first_missing(b, b + keep) : first_missing(a - keep, a);
@@ -463,6 +469,16 @@ static int next_wanted(void) {
 
 static void wake(void);
 
+/* Frees the other apps' Resources that loading icons pulled in, without waiting for Android. */
+static void collect_garbage(JNIEnv *E) {
+    jclass System = (*E)->FindClass(E, "java/lang/System");
+    if (!jex() && System) {
+        (*E)->CallStaticVoidMethod(E, System, (*E)->GetStaticMethodID(E, System, "gc", "()V"));
+        jex();
+        (*E)->DeleteLocalRef(E, System);
+    }
+}
+
 /* Loading an icon opens another app's APK: far too slow to do between two frames. */
 static void *loader_thread(void *arg) {
     (void)arg;
@@ -470,17 +486,21 @@ static void *loader_thread(void *arg) {
     JNIEnv *env;
     if ((*vm)->AttachCurrentThread(vm, (void *)&env, NULL) != 0) return NULL;
     atomic_store(&a_loader, ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS));
+    int loaded = 0;
     while (!atomic_load(&a_stop)) {
         apps_lock();
         int i = next_wanted();
         jobject ri = NULL;
         uint32_t gen = g_gen;
+        int unload = g_keep == KEEP_ROWS_UNLOAD;
         if (i >= 0) {
             g_apps[i].tried = 1;
             ri = (*env)->NewLocalRef(env, g_apps[i].ri);
         }
         apps_unlock();
         if (i < 0) {
+            if (loaded && unload) collect_garbage(env);
+            loaded = 0;
             int fd, events;
             void *data;
             ALooper_pollOnce(-1, &fd, &events, &data);
@@ -500,6 +520,7 @@ static void *loader_thread(void *arg) {
         }
         apps_unlock();
         free(icon); free(text);
+        loaded = 1;
         atomic_store(&a_loaded, 1);
         wake();
     }
@@ -768,9 +789,9 @@ static void az_jump(float y) {
 }
 
 /* Memory follows the screen, not the number of installed apps: drop the pixels of
- * apps more than KEEP_ROWS above or below what is visible. */
+ * apps more than g_keep rows above or below what is visible. */
 static void trim_icons(int first_row, int end_row) {
-    int from = (first_row - KEEP_ROWS) * g_cols, to = (end_row + KEEP_ROWS) * g_cols;
+    int from = (first_row - g_keep) * g_cols, to = (end_row + g_keep) * g_cols;
     for (int i = 0; i < g_napps; i++) {
         App *a = &g_apps[i];
         if ((i >= from && i < to) || (!a->tried && !a->icon && !a->text)) continue;
@@ -996,10 +1017,16 @@ static int animating(void) { return g_vel != 0 && g_resumed; }
 static void frame(void) {
     if (!g_win || g_quit) return;
     double t = now();
+    if (g_period > 0) {
+        if (t < g_next - 0.002) return;              /* too soon; stays wanted */
+        g_next += g_period;
+        if (g_next < t) g_next = t + g_period;
+    }
     int behind = 0;
     if (animating()) {
         float dt = (float)(t - g_tanim);
-        if (dt > 0.05f) dt = 0.05f;
+        float most = g_period > 0.025 ? (float)(2 * g_period) : 0.05f;
+        if (dt > most) dt = most;
         float keep = expf(-3.0f * dt);
         g_scroll += g_vel * (1 - keep) / 3.0f;        /* exact for any frame length */
         g_vel *= keep;
@@ -1037,6 +1064,12 @@ static void schedule(void) {
 
 static void init_choreographer(void) {
     g_chor = NULL;
+    g_set_rate = NULL;
+    if (sdk() >= 30) {
+        void *android = dlopen("libandroid.so", RTLD_NOW);
+        if (android) g_set_rate = (int32_t (*)(ANativeWindow *, float, int8_t))
+            dlsym(android, "ANativeWindow_setFrameRate");
+    }
     if (sdk() < 24) return;
     void *lib = dlopen("libandroid.so", RTLD_NOW);
     if (!lib) return;
@@ -1047,6 +1080,8 @@ static void init_choreographer(void) {
 }
 
 static void start_dock(const char *action);
+static void apply_frame_rate(void);
+static void release_memory(void);
 
 /* One pass: sync with the UI thread, handle input, ask for a frame. */
 static void service(void) {
@@ -1064,6 +1099,8 @@ static void service(void) {
         if (w) ANativeWindow_setBuffersGeometry(w, 0, 0, g_wall ? 1 : 2);
         g_dirty = 1;
         atomic_store(&a_win, w);
+        if (w) apply_frame_rate();
+        else if (g_unload && !g_quit) release_memory();
     }
     if (q != g_q) {
         if (g_q) AInputQueue_detachLooper(g_q);
@@ -1116,6 +1153,70 @@ static void apply_wallpaper(void) {
     g_dirty = 1;
 }
 
+/* The home screen is gone: give its pixels back now instead of at Android's leisure. */
+static void release_memory(void) {
+    apps_lock();
+    for (int i = 0; i < g_napps; i++) {
+        free(g_apps[i].icon); free(g_apps[i].text);
+        g_apps[i].icon = NULL; g_apps[i].text = NULL;
+        g_apps[i].tried = 0;
+    }
+    g_first_row = g_end_row = 0;               /* nothing for the loader to fetch */
+    g_gen++;
+    apps_unlock();
+    collect_garbage(E);
+    if (sdk() >= 28) {                         /* return freed pages to the system */
+        void *libc = dlopen("libc.so", RTLD_NOW);
+        int (*trim)(int, int) = libc ? (int (*)(int, int))dlsym(libc, "mallopt") : NULL;
+        if (trim) trim(-101 /* M_PURGE */, 0);
+    }
+}
+
+/* The fastest refresh rate the screen offers. */
+static int max_refresh(void) {
+    float best = 60;
+    if ((*E)->PushLocalFrame(E, 24)) { jex(); return 60; }
+    jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
+    jobject wm = OBJ(g_act->clazz, mid(Act, "getWindowManager", "()Landroid/view/WindowManager;"));
+    jobject display = OBJ(wm, mid(cls("android/view/WindowManager"), "getDefaultDisplay",
+                                  "()Landroid/view/Display;"));
+    if (!jex() && display) {
+        jclass Display = cls("android/view/Display");
+        float now_rate = (*E)->CallFloatMethod(E, display, mid(Display, "getRefreshRate", "()F"));
+        if (!jex() && now_rate > 1) best = now_rate;
+        if (sdk() >= 23) {
+            jobjectArray modes = OBJ(display, mid(Display, "getSupportedModes",
+                                                  "()[Landroid/view/Display$Mode;"));
+            if (!jex() && modes) {
+                jmethodID rate = mid(cls("android/view/Display$Mode"), "getRefreshRate", "()F");
+                int n = (*E)->GetArrayLength(E, modes);
+                for (int i = 0; i < n && i < 16; i++) {
+                    float r = (*E)->CallFloatMethod(E,
+                        (*E)->GetObjectArrayElement(E, modes, i), rate);
+                    if (!jex() && r > best) best = r;
+                }
+            }
+        }
+    }
+    (*E)->PopLocalFrame(E, NULL);
+    return (int)(best + 0.5f);
+}
+
+static void apply_frame_rate(void) {
+    if (g_win && g_set_rate && g_fps > 0) g_set_rate(g_win, (float)g_fps, 0);
+}
+
+/* chosen <= 0: first use, 80% of the screen's rate rounded up to a multiple of 5 */
+static void set_fps(int chosen) {
+    int max = max_refresh();
+    if (chosen <= 0) chosen = (max * 4 + 24) / 25 * 5;
+    if (chosen > max) chosen = max;
+    if (chosen < 5) chosen = 5;
+    g_fps = chosen;
+    g_period = chosen < max ? 1.0 / chosen : 0;
+    apply_frame_rate();
+}
+
 /* The edge settings, written by DockSettings.java. */
 static void read_prefs(void) {
     if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
@@ -1136,6 +1237,18 @@ static void read_prefs(void) {
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("wallpaper"), 0) != 0;
         int rev = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("icon_rev"), (jint)0);
+        int unload = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("unload"), 1) != 0;
+        int fps = (*E)->CallIntMethod(E, prefs,
+            mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("fps"), (jint)-1);
+        if (!jex()) {
+            g_unload = unload;
+            apps_lock();
+            g_keep = unload ? KEEP_ROWS_UNLOAD : KEEP_ROWS;
+            apps_unlock();
+            set_fps(fps);
+            g_dirty = 1;
+        }
         if (!jex() && rev != g_rev) {          /* redraw icons, old ones stay until ready */
             g_rev = rev;
             apps_lock();
@@ -1189,8 +1302,8 @@ static void *render_thread(void *arg) {
     g_lp = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
     atomic_store(&a_looper, g_lp);
     init_jni();
-    read_prefs();
     init_choreographer();
+    read_prefs();
     int loading = pthread_create(&g_loader, NULL, loader_thread, NULL) == 0;
     if (!loading) LOGE("no icon loader thread");
 
@@ -1206,7 +1319,8 @@ static void *render_thread(void *arg) {
         }
         int timeout = -1;
         if (!g_chor && wants_frame()) {
-            timeout = 0;
+            double wait = g_period > 0 ? g_next - 0.002 - now() : 0;
+            timeout = wait > 0 ? (int)(wait * 1000) + 1 : 0;
         } else if (g_touching && !g_dragging && !g_longfired && g_press >= 0) {
             timeout = (int)((0.5 - (now() - g_tdown)) * 1000) + 1;
             if (timeout < 1) timeout = 1;
@@ -1294,6 +1408,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_stop, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
     g_edge_on = 1; g_edge_px = -1; g_wall = 0;
+    g_unload = 1; g_keep = KEEP_ROWS_UNLOAD; g_fps = 0; g_period = g_next = 0;
     g_az_on = 1; g_az_h = -1; g_azdrag = 0; g_dim = -1;
     atomic_store(&a_labelw, 0);
 

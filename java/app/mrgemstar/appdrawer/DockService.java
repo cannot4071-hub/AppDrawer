@@ -127,6 +127,7 @@ public class DockService extends Service {
             addHandle();
             on = true;
         }
+        switchRenderer();
         styleHandle();                  /* again each start: the setting may have changed */
         String action = i == null ? null : i.getAction();   /* sent by the launcher */
         if ("app.mrgemstar.appdrawer.DOCK".equals(action)) atHome = true;
@@ -137,12 +138,29 @@ public class DockService extends Service {
         return START_STICKY;
     }
 
+    /** A window keeps its renderer for life, so the handle is taken down and put back. */
+    private void switchRenderer() {
+        int gpu = WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+        if (handle == null || touching
+                || ((handleAt.flags & gpu) != 0) == DockSettings.gpu(this, "gpu_dock")) return;
+        removePanel();
+        removeTapZone();
+        wm.removeViewImmediate(handle);
+        handleAt.flags ^= gpu;
+        wm.addView(handle, handleAt);
+    }
+
     private MemoryCounter counter;      /* stays null, and unloaded, while switched off */
 
     private void memoryCounter() {
         SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        boolean gpu = DockSettings.gpu(this, "gpu_counter");
+        if (counter != null && counter.gpu != gpu) {
+            counter.remove();
+            counter = null;
+        }
         if (prefs.getBoolean("mem_on", false)) {
-            if (counter == null) counter = new MemoryCounter(this, overlayType());
+            if (counter == null) counter = new MemoryCounter(this, overlayType(), gpu);
             counter.update(prefs.getInt("mem_ms", 1000), atHome);
         } else if (counter != null) {
             counter.remove();
@@ -174,10 +192,17 @@ public class DockService extends Service {
 
     /** Under memory pressure, drop the icons; the next opening reloads them. */
     @Override public void onTrimMemory(int level) {
-        if (panel != null || worker.isShutdown()) return;
+        if (panel == null) dropIcons();
+    }
+
+    private void dropIcons() {
+        if (worker.isShutdown()) return;
         running = new ArrayList<App>();
         worker.execute(new Runnable() {
-            public void run() { cache.clear(); }
+            public void run() {
+                cache.clear();
+                System.gc();
+            }
         });
     }
 
@@ -201,7 +226,10 @@ public class DockService extends Service {
     private WindowManager.LayoutParams params(int w, int h, int flags) {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
                 overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | flags, PixelFormat.TRANSLUCENT);
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | flags
+                        | (DockSettings.gpu(this, "gpu_dock")
+                                ? WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED : 0),
+                PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
         return p;
     }
@@ -353,6 +381,7 @@ public class DockService extends Service {
         panel = null;
         list = null;
         ram = null;
+        if (getSharedPreferences("dock", MODE_PRIVATE).getBoolean("unload", true)) dropIcons();
         if (handle != null) handle.setAlpha(1f);
         updateHandle();
     }
@@ -703,6 +732,9 @@ public class DockService extends Service {
                         note = message;
                         if (!same) fill();
                         busy = false;
+                        /* closed before the list arrived: don't hold on to it */
+                        if (panel == null && getSharedPreferences("dock", MODE_PRIVATE)
+                                .getBoolean("unload", true)) dropIcons();
                         updateHandle();
                     }
                 });

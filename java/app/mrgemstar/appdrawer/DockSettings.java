@@ -23,6 +23,7 @@ public class DockSettings extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        useRenderer(this, "gpu_settings");
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER_HORIZONTAL);     /* starts at the top */
@@ -83,6 +84,16 @@ public class DockSettings extends Activity {
         edgeSettings();
         iconSettings();
         memorySettings();
+        onOff("Unload off-screen icons",
+                getSharedPreferences("dock", MODE_PRIVATE).getBoolean("unload", true), new Switched() {
+                    public void to(boolean on) {
+                        getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("unload", on).apply();
+                    }
+                });
+        fpsSettings();
+        button("Rendering", new View.OnClickListener() {
+            public void onClick(View v) { rendering(); }
+        });
         onOff("Use wallpaper", getSharedPreferences("dock", MODE_PRIVATE).getBoolean("wallpaper", false),
                 new Switched() {
                     public void to(boolean on) {
@@ -292,6 +303,42 @@ public class DockSettings extends Activity {
         if (DockSetup.allowed(this)) startService(new Intent(this, DockService.class));
     }
 
+    /** The fastest refresh rate the screen offers. */
+    private int maxRefresh() {
+        Display display = getWindowManager().getDefaultDisplay();
+        float best = display.getRefreshRate();
+        if (Build.VERSION.SDK_INT >= 23)
+            for (Display.Mode mode : display.getSupportedModes())
+                best = Math.max(best, mode.getRefreshRate());
+        return Math.max(5, Math.round(best));
+    }
+
+    /** Steps of 5 up to the screen's own rate. Until moved: 80% of it, rounded up to 5. */
+    private void fpsSettings() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final int max = maxRefresh();
+        int chosen = prefs.getInt("fps", -1);
+        if (chosen <= 0) chosen = (max * 4 + 24) / 25 * 5;
+        chosen = Math.max(5, Math.min(max, chosen));
+        final TextView value = text("Home screen FPS: " + chosen, 16);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax((max + 4) / 5 - 1);
+        bar.setProgress((chosen + 4) / 5 - 1);
+        bar.setPadding(dp(32), dp(12), dp(32), dp(12));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;                  /* keep "80%" until really chosen */
+                int fps = Math.min(max, (progress + 1) * 5);
+                value.setText("Home screen FPS: " + fps);
+                prefs.edit().putInt("fps", fps).apply();
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        page.addView(value);
+        page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+    }
+
     /** Off by default; the interval slider only exists while it is on. */
     private void memorySettings() {
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
@@ -420,10 +467,77 @@ public class DockSettings extends Activity {
                         show();
                     }
                 }).show();
-        /* white on black, including the frame around the list */
-        ListView list = shown.getListView();
+        blacken(shown);
+    }
+
+    /** White rows on black, including the frame around the list. For every list dialog. */
+    static void blacken(AlertDialog dialog) {
+        ListView list = dialog.getListView();
         list.setBackgroundColor(0xff000000);
         list.setCacheColorHint(0xff000000);
         ((View) list.getParent()).setBackgroundColor(0xff000000);
+    }
+
+    /* CPU drawing unless switched to GPU under Rendering (the manifest turns the GPU off). */
+    static boolean gpu(Context c, String what) {
+        return c.getSharedPreferences("dock", MODE_PRIVATE).getBoolean(what, false);
+    }
+
+    /** For an activity's own window; must run before it has content. */
+    static void useRenderer(Activity a, String what) {
+        if (gpu(a, what))
+            a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+    }
+
+    private void rendering() {
+        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
+        final boolean own = gpu(this, "gpu_settings");
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(0xff000000);
+        String[] names = {"Smart Dock", "Dock Settings", "Icon Editor", "DRAM counter"};
+        final String[] keys = {"gpu_dock", "gpu_settings", "gpu_icons", "gpu_counter"};
+        for (int i = 0; i < names.length; i++) {
+            final String key = keys[i];
+            LinearLayout line = new LinearLayout(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name = text(names[i], 16);
+            name.setGravity(Gravity.LEFT);
+            line.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+            SeekBar toggle = new SeekBar(this);
+            toggle.setMax(1);                            /* left CPU, right GPU */
+            toggle.setProgress(gpu(this, key) ? 1 : 0);
+            toggle.setPadding(dp(16), dp(12), dp(16), dp(12));
+            final TextView state = text(gpu(this, key) ? "GPU" : "CPU", 16);
+            toggle.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                    state.setText(progress == 1 ? "GPU" : "CPU");
+                    prefs.edit().putBoolean(key, progress == 1).apply();
+                    applyDock();                         /* the dock and counter switch at once */
+                }
+                public void onStartTrackingTouch(SeekBar s) { }
+                public void onStopTrackingTouch(SeekBar s) { }
+            });
+            line.addView(toggle, new LinearLayout.LayoutParams(dp(80), -2));
+            line.addView(state, new LinearLayout.LayoutParams(dp(64), -2));
+            menu.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        }
+        menu.addView(text("GPU uses more memory. After switching back to CPU, force stop "
+                + "App Drawer to get that memory back.", 12));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(menu);
+        AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Rendering")
+                .setView(scroll)
+                .setPositiveButton("OK", null)
+                .create();
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface d) {
+                /* this screen needs a new window to change renderer */
+                if (gpu(DockSettings.this, "gpu_settings") != own) recreate();
+            }
+        });
+        dialog.show();
+        ((View) scroll.getParent()).setBackgroundColor(0xff000000);
     }
 }

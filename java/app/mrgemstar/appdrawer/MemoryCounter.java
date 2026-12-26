@@ -16,6 +16,7 @@ final class MemoryCounter {
     /* Android 12+ drops touches under another app's overlay if it is more opaque than this */
     private static final float MAX_PASS_THROUGH = 0.8f;
 
+    final boolean gpu;
     private final Context context;
     private final WindowManager wm;
     private final TextView view;
@@ -44,8 +45,9 @@ final class MemoryCounter {
         }
     };
 
-    MemoryCounter(Context c, int windowType) {
+    MemoryCounter(Context c, int windowType, boolean useGpu) {
         context = c;
+        gpu = useGpu;
         wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
         view = new TextView(c);
         view.setTypeface(Typeface.createFromAsset(c.getAssets(), "repet___.ttf"));
@@ -59,7 +61,9 @@ final class MemoryCounter {
         at = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT, windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT);
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | (gpu ? WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED : 0),
+                PixelFormat.TRANSLUCENT);
         at.gravity = Gravity.LEFT | Gravity.TOP;        /* just below the status bar */
         background(false);
         wm.addView(view, at);
