@@ -2,3 +2,4 @@
 *.yml text eol=lf
 # the font's licence forbids changing its files
 thirdparty/TepidMonkey/* binary
+LICENSE.fake.txt -text
