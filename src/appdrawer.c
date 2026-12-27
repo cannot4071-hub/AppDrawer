@@ -68,6 +68,8 @@ static atomic_int a_saver;
 static int g_tbits = 32, g_tgray;              /* the tone 16-bit icons were made with */
 static char *g_look;                           /* language and dark mode the icons were made in */
 static int g_relabel;                          /* the language changed: read the names again */
+static int g_secret;                           /* this is Secret.java's grid, not the home screen */
+static atomic_int a_secret;                    /* the same, for the UI thread */
 static int g_keep = KEEP_ROWS_UNLOAD;          /* guarded by s_apps_lock */
 static int g_fps;                              /* chosen home screen rate */
 static double g_period, g_next;                /* 0: every vsync; else when to draw next */
@@ -144,7 +146,7 @@ static pthread_t g_loader;
 static atomic_flag s_lock = ATOMIC_FLAG_INIT;
 static ANativeWindow *s_win;
 static AInputQueue *s_q;
-static int s_resumed, s_redraw, s_resume_evt, s_quit, s_lowmem, s_config;
+static int s_resumed, s_redraw, s_resume_evt, s_quit, s_lowmem, s_config, s_recheck;
 static int s_ctop, s_cbot;         /* content rect from the system */
 static _Atomic(ANativeWindow *) a_win;   /* what the render thread is using */
 static _Atomic(AInputQueue *) a_q;
@@ -171,6 +173,8 @@ static struct {
     jclass IconStyle, Cache;
     jmethodID style, cacheLabel, cacheOpened, cacheEntry, cacheLook;
     jfieldID sourceDir;
+    jclass Hidden;
+    jmethodID hiddenRead, hiddenShown, pick;
     jclass Intent, Uri, TextUtils;
     jmethodID intentNew, addCategory, setClassName, addFlags, setData, uriParse;
     jmethodID queryActivities, listSize, listGet;
@@ -322,6 +326,19 @@ static void init_jni(void) {
         jex();
     }
 
+    jobject hidden = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;"), STR("app.mrgemstar.appdrawer.Hidden"));
+    if (!jex() && hidden) {
+        j.Hidden = global(hidden);
+        j.hiddenRead = smid(j.Hidden, "read", "(Landroid/content/Context;)V");
+        j.hiddenShown = smid(j.Hidden, "shown", "(Ljava/lang/String;Z)Z");
+    }
+    jobject secret = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;"), STR("app.mrgemstar.appdrawer.Secret"));
+    g_secret = !jex() && secret && (*E)->IsInstanceOf(E, act, secret);
+    atomic_store(&a_secret, g_secret);
+    if (g_secret) j.pick = mid(secret, "pick", "()V");
+
     jobject cache = OBJ(loader, mid(cls("java/lang/ClassLoader"), "loadClass",
         "(Ljava/lang/String;)Ljava/lang/Class;"), STR("app.mrgemstar.appdrawer.IconCache"));
     if (!jex() && cache) {
@@ -377,7 +394,11 @@ static App *query_apps(int *out_n) {
     if (jex() || !list) { (*E)->PopLocalFrame(E, NULL); return NULL; }
 
     int total = (*E)->CallIntMethod(E, list, j.listSize);
-    App *a = calloc(total > 0 ? total : 1, sizeof(App));
+    App *a = calloc((total > 0 ? total : 0) + 1, sizeof(App));   /* one spare: the + tile */
+    if (j.Hidden) {
+        (*E)->CallStaticVoidMethod(E, j.Hidden, j.hiddenRead, g_act->clazz);
+        jex();
+    }
     int n = 0;
     for (int i = 0; a && i < total; i++) {
         if ((*E)->PushLocalFrame(E, 32)) { jex(); break; }
@@ -387,6 +408,12 @@ static App *query_apps(int *out_n) {
             char *pkg = dup_jstr((*E)->GetObjectField(E, ai, j.packageName));
             char *name = dup_jstr((*E)->GetObjectField(E, ai, j.name));
             int self = !strcmp(pkg, SELF_PKG) && !strcmp(name, "android.app.NativeActivity");
+            if (!self && j.Hidden) {       /* each grid has its own half of the apps */
+                self = !(*E)->CallStaticBooleanMethod(E, j.Hidden, j.hiddenShown,
+                        (*E)->GetObjectField(E, ai, j.packageName), (jboolean)g_secret);
+                jex();
+                if (g_secret && !strcmp(pkg, SELF_PKG)) self = 1;
+            }
             if (!self) {   /* hide the drawer itself, keep the Smart Dock icon */
                 jobject info = (*E)->GetObjectField(E, ai, j.appInfo);
                 char *src = dup_jstr(info ? (*E)->GetObjectField(E, info, j.sourceDir) : NULL);
@@ -422,6 +449,12 @@ static App *query_apps(int *out_n) {
     }
     (*E)->PopLocalFrame(E, NULL);
     if (a) qsort(a, n, sizeof(App), by_label);
+    if (a && g_secret) {           /* the space keeps it out of the letter bar */
+        a[n].pkg = strdup("+");
+        a[n].cls = strdup("");
+        a[n].label = strdup(" Add");
+        n++;
+    }
     *out_n = n;
     return a;
 }
@@ -526,12 +559,33 @@ static void draw_layer(JNIEnv *E, jobject d, int inset) {
     jex();
 }
 
+/* The "add apps" tile: a white cross. */
+static uint32_t *plus_icon(JNIEnv *E) {
+    AndroidBitmapInfo info;
+    void *px;
+    VOID(j.iconBmp, j.erase, (jint)0);
+    if (AndroidBitmap_getInfo(E, j.iconBmp, &info) != ANDROID_BITMAP_RESULT_SUCCESS
+            || AndroidBitmap_lockPixels(E, j.iconBmp, &px) != ANDROID_BITMAP_RESULT_SUCCESS)
+        return NULL;
+    int mid_at = g_icon / 2, arm = g_icon / 4, half = g_icon / 28 + 1;
+    for (int y = 0; y < g_icon; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)px + (size_t)y * info.stride);
+        int dy = y > mid_at ? y - mid_at : mid_at - y;
+        for (int x = 0; x < g_icon; x++) {
+            int dx = x > mid_at ? x - mid_at : mid_at - x;
+            if ((dx < half && dy < arm) || (dy < half && dx < arm)) row[x] = 0xffffffffu;
+        }
+    }
+    AndroidBitmap_unlockPixels(E, j.iconBmp);
+    return pack_bitmap(E, j.iconBmp, g_icon, g_icon);
+}
+
 /* Returns 1 if the app's APK had to be opened. The name is already known. */
 static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, uint32_t **text) {
     if ((*E)->PushLocalFrame(E, 32)) { jex(); return 0; }
     int opened = 0;
     char *path = NULL, *head = NULL;          /* "path\nheader" from IconCache.entry */
-    if (j.Cache) {
+    if (j.Cache && ri) {
         jstring s = (*E)->CallStaticObjectMethod(E, j.Cache, j.cacheEntry, g_act->clazz, ri,
                                                  (jint)g_icon);
         if (!jex() && s) {
@@ -541,7 +595,9 @@ static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, 
         head = path ? strchr(path, '\n') : NULL;
         if (head) { *head++ = 0; *icon = load_icon(path, head); }
     }
-    if (!*icon) {
+    if (!ri) {
+        *icon = plus_icon(E);
+    } else if (!*icon) {
         opened = 1;
         jobject d = own_icon(E, ri);
         if (d) {
@@ -704,10 +760,8 @@ static void *loader_thread(void *arg) {
         }
         uint32_t *icon = NULL;
         uint32_t *text = NULL;
-        if (ri) {
-            if (name) opened += render_app(env, ri, name, &icon, &text);
-            (*env)->DeleteLocalRef(env, ri);
-        }
+        if (name) opened += render_app(env, ri, name, &icon, &text);
+        if (ri) (*env)->DeleteLocalRef(env, ri);
         if (icon && small == 1) {           /* outside the lock: the screen need not wait */
             size_t px = (size_t)g_icon * g_icon;
             uint32_t *raw = unpack(icon, g_icon, g_icon, 4);
@@ -776,6 +830,11 @@ static void start_intent(jobject it) {
 }
 
 static void launch(int i) {
+    if (!g_apps[i].ri) {                       /* the + tile */
+        VOID(g_act->clazz, j.pick, NULL);
+        jex();
+        return;
+    }
     if ((*E)->PushLocalFrame(E, 16)) { jex(); return; }
     jobject it = (*E)->NewObject(E, j.Intent, j.intentNew, STR("android.intent.action.MAIN"));
     OBJ(it, j.addCategory, STR("android.intent.category.LAUNCHER"));
@@ -786,6 +845,7 @@ static void launch(int i) {
 }
 
 static void app_info(int i) {
+    if (!g_apps[i].ri) return;
     if ((*E)->PushLocalFrame(E, 16)) { jex(); return; }
     size_t len = strlen(g_apps[i].pkg);
     char *u = malloc(len + 9);
@@ -1422,8 +1482,8 @@ static void drain_input(void) {
             on_motion(ev);
             handled = 1;
         } else if (type == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(ev) == AKEYCODE_BACK) {
-            if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_UP) { g_scroll = 0; g_vel = 0; g_dirty = 1; }
-            handled = 1;                        /* a home screen never "exits" */
+            if (!g_secret && AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_UP) { g_scroll = 0; g_vel = 0; g_dirty = 1; }
+            handled = !g_secret;                /* a home screen never "exits" */
         }
         AInputQueue_finishEvent(g_q, ev, handled);
     }
@@ -1536,9 +1596,9 @@ static void service(void) {
     AInputQueue *q = s_q;
     int resumed = s_resumed, redraw = s_redraw, evt = s_resume_evt;
     g_quit = s_quit;
-    int lowmem = s_lowmem, config = s_config;
+    int lowmem = s_lowmem, config = s_config, recheck = s_recheck;
     int ctop = s_ctop, cbot = s_cbot;
-    s_redraw = 0; s_resume_evt = 0; s_lowmem = 0; s_config = 0;
+    s_redraw = 0; s_resume_evt = 0; s_lowmem = 0; s_config = 0; s_recheck = 0;
     unlock();
 
     if (w != g_win) {
@@ -1559,11 +1619,12 @@ static void service(void) {
         g_check = 1; g_scroll = 0; g_vel = 0; g_touching = 0; g_dragging = 0; g_press = -1;
         g_azdrag = 0; g_dim = -1;
     }
-    if (g_resumed && !resumed && !g_quit)        /* leaving home: the dock may auto-hide */
+    if (g_resumed && !resumed && !g_quit && !g_secret)   /* leaving home: the dock may auto-hide */
         start_dock("app.mrgemstar.appdrawer.DOCK_AWAY");
     g_resumed = resumed;
     if (lowmem) trim_for_pressure();
     if (config) check_look();
+    if (recheck) g_check = 1;
     if (redraw) g_dirty = 1;
     if (atomic_exchange(&a_loaded, 0)) g_dirty = 1;
     if (g_win) relayout(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
@@ -1586,7 +1647,8 @@ static void service(void) {
 /* (Re)start the dock; it stops itself if its permissions are missing. */
 static void start_dock(const char *action) {
     if ((*E)->PushLocalFrame(E, 8)) { jex(); return; }
-    jobject it = (*E)->NewObject(E, j.Intent, j.intentNew, STR(action));
+    jobject it = (*E)->NewObject(E, j.Intent, j.intentNew,
+                                 STR(g_secret ? "app.mrgemstar.appdrawer.DOCK_AWAY" : action));
     OBJ(it, j.setClassName, STR(SELF_PKG), STR(SELF_PKG ".DockService"));
     jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
     OBJ(g_act->clazz, mid(Act, "startService",
@@ -1929,7 +1991,8 @@ static void on_resume(ANativeActivity *a) {
 }
 static void on_pause(ANativeActivity *a) { (void)a; lock(); s_resumed = 0; unlock(); wake(); }
 static void on_focus(ANativeActivity *a, int f) {
-    (void)a; (void)f;
+    (void)a;
+    if (f && atomic_load(&a_secret)) { lock(); s_recheck = 1; unlock(); wake(); }
     if (!atomic_load(&a_saver)) post_redraw();   /* focus alone changes nothing we draw */
 }
 static void on_config(ANativeActivity *a) {
@@ -1972,7 +2035,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     g_resumed = g_quit = g_dirty = 0; g_check = 1;
     g_W = g_H = 0; g_scroll = g_vel = 0; g_touching = 0; g_press = -1;
     s_win = NULL; s_q = NULL;
-    s_resumed = s_redraw = s_resume_evt = s_quit = s_lowmem = s_config = 0;
+    s_resumed = s_redraw = s_resume_evt = s_quit = s_lowmem = s_config = s_recheck = 0;
     s_ctop = s_cbot = 0; g_top = g_bot = 0;
     atomic_store(&a_win, NULL);
     atomic_store(&a_q, NULL);
@@ -1986,6 +2049,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     g_bits = 32; g_gray = 0; g_no64 = 0; g_lz4 = 0;
     g_saver = 0; g_tbits = 32; g_tgray = 0; g_relabel = 0; g_look = NULL;
     atomic_store(&a_saver, 0);
+    g_secret = 0; atomic_store(&a_secret, 0);
     color_tables();
     g_unload = 1; g_keep = KEEP_ROWS_UNLOAD; g_fps = 0; g_period = g_next = 0;
     g_az_on = 1; g_az_h = -1; g_azdrag = 0; g_dim = -1;
