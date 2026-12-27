@@ -851,10 +851,7 @@ public class DockService extends Service {
                     recentOnly = how.equals("usage");
                     int rev = getSharedPreferences("dock", MODE_PRIVATE).getInt("icon_rev", 0);
                     if (rev != iconRev) { cache.clear(); iconRev = rev; }
-                    java.util.Set<String> hidden = Hidden.seca(DockService.this)
-                            ? Hidden.saved(DockService.this) : new java.util.HashSet<String>();
                     for (String pkg : found) {
-                        if (hidden.contains(pkg)) continue;
                         try {
                         App a = cache.get(pkg);
                         if (a == null) {

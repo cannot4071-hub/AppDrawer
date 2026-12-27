@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.mrgemstar.appdrawer"
-    android:versionCode="29"
-    android:versionName="1.0.0.0-rc29">
+    android:versionCode="30"
+    android:versionName="1.0.0.0-rc30">
 
     <uses-sdk
         android:minSdkVersion="21"
@@ -23,10 +23,6 @@
          switched on under "Usage access" -->
     <uses-permission android:name="android.permission.DUMP" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
-
-    <queries>
-        <package android:name="com.seca.phone" />
-    </queries>
 
     <application
         android:label="App Drawer"
@@ -64,20 +60,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity android:name="app.mrgemstar.appdrawer.Secret" android:label="App Drawer"
-            android:exported="false" android:excludeFromRecents="true" android:process=":hidden"
-            android:launchMode="singleTask" android:taskAffinity="app.mrgemstar.appdrawer.hidden"
-            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|fontScale|layoutDirection|colorMode">
-            <meta-data android:name="android.app.lib_name" android:value="appdrawer" />
-        </activity>
-        <receiver android:name="app.mrgemstar.appdrawer.SecretCode" android:exported="true">
-            <intent-filter>
-                <action android:name="android.provider.Telephony.SECRET_CODE" />
-                <action android:name="android.telephony.action.SECRET_CODE" />
-                <data android:scheme="android_secret_code" />
-            </intent-filter>
-        </receiver>
 
         <activity android:name="app.mrgemstar.appdrawer.DockSetup" android:label="Dock Settings"
             android:exported="false" android:excludeFromRecents="true"

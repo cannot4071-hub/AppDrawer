@@ -213,7 +213,6 @@ public class DockSettings extends Activity {
         button("Preview restart message", new View.OnClickListener() {
             public void onClick(View v) { previewRestart(); }
         });
-        if (Hidden.seca(this)) secretBox();
         page = main;
         ScrollView scroll = new ScrollView(this);
         scroll.addView(menu);
@@ -224,32 +223,6 @@ public class DockSettings extends Activity {
                 .create();
         dialog.show();
         ((View) scroll.getParent()).setBackgroundColor(0xff000000);
-    }
-
-    /** Only the digits are kept: the keypad sends nothing but *#*#digits#*#*. */
-    private void secretBox() {
-        final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
-        final String chosen = prefs.getString("secret", "");
-        final TextView dial = text(chosen.length() > 0 ? "*#*#" + chosen + "#*#*" : "", 12);
-        android.widget.EditText box = new android.widget.EditText(this);
-        box.setSingleLine(true);
-        box.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
-        box.setTextColor(0xffffffff);
-        box.setHintTextColor(0xff777777);
-        box.setHint("Secret code");
-        box.setGravity(Gravity.CENTER);
-        box.setText(chosen);
-        box.addTextChangedListener(new android.text.TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
-            public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            public void afterTextChanged(android.text.Editable s) {
-                String digits = s.toString().replaceAll("[^0-9]", "");
-                prefs.edit().putString("secret", digits).apply();
-                dial.setText(digits.length() > 0 ? "*#*#" + digits + "#*#*" : "");
-            }
-        });
-        page.addView(box, new LinearLayout.LayoutParams(dp(160), -2));
-        page.addView(dial);
     }
 
     /** The same message as after a restart, without waiting for one. */
