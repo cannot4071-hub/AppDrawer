@@ -82,12 +82,6 @@ public class DockSettings extends Activity {
         hideSettings();
         edgeSettings();
         iconSettings();
-        onOff("Unload off-screen icons",
-                getSharedPreferences("dock", MODE_PRIVATE).getBoolean("unload", true), new Switched() {
-                    public void to(boolean on) {
-                        getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("unload", on).apply();
-                    }
-                });
         fpsSettings();
         button("Rendering", new View.OnClickListener() {
             public void onClick(View v) { rendering(); }
@@ -960,14 +954,20 @@ public class DockSettings extends Activity {
                 + "App Drawer to get that memory back.", 12));
         LinearLayout main = page;               /* the helper adds to "page": lend it the menu */
         page = menu;
-        onOff("CPU Saver", prefs.getBoolean("cpu_saver", false), new Switched() {
+        onOff("CPU Saver", prefs.getBoolean("cpu_saver_on", true), new Switched() {
             public void to(boolean on) {
-                prefs.edit().putBoolean("cpu_saver", on).apply();   /* read on coming home */
+                prefs.edit().putBoolean("cpu_saver_on", on).apply();    /* read on coming home */
+            }
+        });
+        menu.addView(text("On: drops home screen icons while you're in other apps, to use less "
+                + "memory.\nOff: keeps them loaded and redraws in batches, for less CPU work on "
+                + "coming home.", 12));
+        onOff("Unload off-screen icons", prefs.getBoolean("unload", true), new Switched() {
+            public void to(boolean on) {
+                prefs.edit().putBoolean("unload", on).apply();
             }
         });
         page = main;
-        menu.addView(text("Keeps home screen icons loaded while you're in other apps, for a "
-                + "lighter return home. Uses more memory while you're away.", 12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(menu);
         AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())

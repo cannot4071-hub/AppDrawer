@@ -61,7 +61,7 @@ static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
 static int g_unload = 1;                       /* from Dock Settings */
-/* "CPU Saver": keep icons while away and redraw less. Written by the render thread under
+/* Keep icons while away and redraw less ("CPU Saver" switched off). Written by the render thread under
  * s_apps_lock; a_saver is the copy for the UI thread. */
 static int g_saver;
 static atomic_int a_saver;
@@ -670,7 +670,7 @@ static void *loader_thread(void *arg) {
     if ((*vm)->AttachCurrentThread(vm, (void *)&env, NULL) != 0) return NULL;
     atomic_store(&a_loader, ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS));
     int opened = 0;             /* APKs opened since the last clean-up */
-    int owed = 0;               /* CPU Saver: icons on screen that have not been drawn yet */
+    int owed = 0;               /* Keeping icons: ones on screen that have not been drawn yet */
     double told = 0;            /* when the screen was last asked to draw them */
     while (!atomic_load(&a_stop)) {
         apps_lock();
@@ -749,7 +749,7 @@ static void *loader_thread(void *arg) {
             release_pages();
             opened = 0;
         }
-        /* CPU Saver: draw when the screen's icons are all in (or every 100 ms of a slow load),
+        /* Keeping icons: draw when the screen's icons are all in (or every 100 ms of a slow load),
          * and not at all for the rows loaded ahead */
         if (saver) {
             if (shown) owed = 1;
@@ -1148,7 +1148,7 @@ static void az_jump(float y) {
  * apps more than g_keep rows above or below what is visible. */
 static void trim_icons(int first_row, int end_row) {
     int from = (first_row - g_keep) * g_cols, to = (end_row + g_keep) * g_cols;
-    /* CPU Saver keeps the top screen too: coming home starts there */
+    /* Keeping icons, keep the top screen too: coming home starts there */
     int top = g_saver && g_keep > 0 ? (end_row - first_row + g_keep) * g_cols : 0;
     for (int i = 0; i < g_napps; i++) {
         App *a = &g_apps[i];
@@ -1653,7 +1653,7 @@ static void drop_everything(void) {
 }
 
 /* The home screen is gone: give its pixels back now instead of at Android's leisure.
- * CPU Saver keeps the icons, and leaves Java's memory to Java. */
+ * When keeping, icons stay and we leave Java's memory to Java. */
 static void release_memory(void) {
     if (g_saver) free_buffers();
     else drop_everything();
@@ -1771,8 +1771,9 @@ static void read_prefs(void) {
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("depth"), (jint)16);
         int gray = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("gray_on"), 0) != 0;
+        /* keeping icons is what the "CPU Saver" switch turns OFF; it starts out on */
         int saver = (*E)->CallBooleanMethod(E, prefs,
-            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("cpu_saver"), 0) != 0;
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("cpu_saver_on"), 1) == 0;
         if (!jex()) {
             g_unload = unload;
             apps_lock();
@@ -1781,7 +1782,7 @@ static void read_prefs(void) {
             g_keep = unload ? KEEP_ROWS_UNLOAD : KEEP_ROWS;
             apps_unlock();
             set_fps(fps);
-            if (!saver) g_dirty = 1;   /* with the saver, only real changes below redraw */
+            if (!saver) g_dirty = 1;   /* when keeping, only real changes below redraw */
         }
         if (!jex() && lz != g_lz4) {           /* load everything again in the chosen form */
             apps_lock();
