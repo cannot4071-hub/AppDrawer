@@ -19,6 +19,7 @@
 #include <android/log.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -45,8 +46,8 @@
 typedef struct {
     char *pkg, *cls, *label;
     jobject ri;               /* global ref to ResolveInfo */
-    uint32_t *icon;           /* premultiplied RGBA pixels */
-    uint8_t *text;            /* label coverage; it is always white */
+    uint32_t *icon;           /* packed (pack.h): premultiplied RGBA, or 565 */
+    uint32_t *text;           /* packed label coverage; it is always white */
     int tried;                /* the loader has taken it */
 } App;
 
@@ -73,6 +74,7 @@ static int g_no64;                             /* this phone refused a 64-bit bu
 static uint32_t *g_band;                       /* 32-bit rows waiting to be converted */
 static int g_band_w;
 #include "color.h"
+#include "pack.h"
 static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
@@ -130,7 +132,7 @@ static pthread_t g_loader;
 static atomic_flag s_lock = ATOMIC_FLAG_INIT;
 static ANativeWindow *s_win;
 static AInputQueue *s_q;
-static int s_resumed, s_redraw, s_resume_evt, s_quit;
+static int s_resumed, s_redraw, s_resume_evt, s_quit, s_lowmem;
 static int s_ctop, s_cbot;         /* content rect from the system */
 static _Atomic(ANativeWindow *) a_win;   /* what the render thread is using */
 static _Atomic(AInputQueue *) a_q;
@@ -155,7 +157,7 @@ static double now(void) {
 static struct {
     jmethodID getPM, getRes, startActivity;
     jclass IconStyle, Cache;
-    jmethodID style, cacheLabel, cacheOpened, cacheLoad, cacheSave;
+    jmethodID style, cacheLabel, cacheOpened, cacheEntry;
     jclass Intent, Uri, TextUtils;
     jmethodID intentNew, addCategory, setClassName, addFlags, setData, uriParse;
     jmethodID queryActivities, listSize, listGet;
@@ -312,10 +314,8 @@ static void init_jni(void) {
         j.cacheLabel = smid(j.Cache, "label", "(Landroid/content/Context;"
                             "Landroid/content/pm/ResolveInfo;)Ljava/lang/String;");
         j.cacheOpened = smid(j.Cache, "opened", "()Z");
-        j.cacheLoad = smid(j.Cache, "load", "(Landroid/content/Context;"
-                           "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)Z");
-        j.cacheSave = smid(j.Cache, "save", "(Landroid/content/Context;"
-                           "Landroid/content/pm/ResolveInfo;Landroid/graphics/Bitmap;)V");
+        j.cacheEntry = smid(j.Cache, "entry", "(Landroid/content/Context;"
+                            "Landroid/content/pm/ResolveInfo;I)Ljava/lang/String;");
     }
 
     jclass TextPaint = cls("android/text/TextPaint");
@@ -404,28 +404,77 @@ static uint64_t hash_str(uint64_t h, const char *s) {
     return (h ^ 0xff) * 1099511628211ULL;
 }
 
-static uint32_t *grab_pixels(JNIEnv *E, jobject bmp, int w, int h) {
+static uint32_t *pack_bitmap(JNIEnv *E, jobject bmp, int w, int h) {
     AndroidBitmapInfo info;
     void *src;
     if (AndroidBitmap_getInfo(E, bmp, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return NULL;
     if (AndroidBitmap_lockPixels(E, bmp, &src) != ANDROID_BITMAP_RESULT_SUCCESS) return NULL;
-    uint32_t *out = malloc((size_t)w * h * 4);
-    if (out)
-        for (int y = 0; y < h; y++)
-            memcpy(out + (size_t)y * w, (char *)src + (size_t)y * info.stride, (size_t)w * 4);
+    uint32_t *out = pack(src, info.stride, w, h, 4);
     AndroidBitmap_unlockPixels(E, bmp);
     return out;
 }
 
 /* Labels are white, so one byte per pixel (alpha) is enough. */
-static uint8_t *grab_alpha(JNIEnv *E, jobject bmp, int w, int h) {
-    uint32_t *px = grab_pixels(E, bmp, w, h);
-    if (!px) return NULL;
-    uint8_t *out = malloc((size_t)w * h);
-    if (out)
-        for (size_t i = 0; i < (size_t)w * h; i++) out[i] = (uint8_t)(px[i] >> 24);
-    free(px);
+static uint32_t *pack_alpha(JNIEnv *E, jobject bmp, int w, int h) {
+    AndroidBitmapInfo info;
+    void *src;
+    if (AndroidBitmap_getInfo(E, bmp, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return NULL;
+    uint8_t *a = malloc((size_t)w * h);
+    if (!a) return NULL;
+    if (AndroidBitmap_lockPixels(E, bmp, &src) != ANDROID_BITMAP_RESULT_SUCCESS) { free(a); return NULL; }
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = (const uint8_t *)src + (size_t)y * info.stride;
+        for (int x = 0; x < w; x++) a[(size_t)y * w + x] = row[x * 4 + 3];
+    }
+    AndroidBitmap_unlockPixels(E, bmp);
+    uint32_t *out = pack(a, (size_t)w, w, h, 1);
+    free(a);
     return out;
+}
+
+/* ---------- saved icons, read and written here: no Java array or Bitmap in between ---------- */
+/* The file starts with what it was made from; anything else is drawn again. */
+static uint32_t *load_icon(const char *path, const char *head) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t len = strlen(head) + 1, table = (size_t)(g_icon + 1) * 4;
+    char *was = malloc(len);
+    uint32_t *at = NULL;
+    int ok = 0;
+    if (was && fread(was, 1, len, f) == len && !memcmp(was, head, len)) {
+        at = malloc(table);
+        if (at && fread(at, 1, table, f) == table) {
+            size_t size = at[g_icon];
+            if (size >= table && size <= pack_most(g_icon, g_icon, 4)) {
+                uint32_t *all = realloc(at, size);
+                if (all) {
+                    at = all;
+                    ok = fread((uint8_t *)at + table, 1, size - table, f) == size - table
+                         && pack_ok(at, size, g_icon, g_icon, 4);
+                }
+            }
+        }
+    }
+    free(was);
+    fclose(f);
+    if (!ok) { free(at); return NULL; }
+    return at;
+}
+
+/* Written beside and then renamed, so a cut-short file is never read. Only a cache. */
+static void save_icon(const char *path, const char *head, const uint32_t *at) {
+    size_t n = strlen(path), len = strlen(head) + 1;
+    char *tmp = malloc(n + 5);
+    if (!tmp) return;
+    memcpy(tmp, path, n);
+    memcpy(tmp + n, ".tmp", 5);
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+        int ok = fwrite(head, 1, len, f) == len && fwrite(at, 1, at[g_icon], f) == at[g_icon];
+        if (fclose(f) != 0) ok = 0;
+        if (!ok || rename(tmp, path) != 0) remove(tmp);
+    }
+    free(tmp);
 }
 
 /* The icon from the app's own APK, bypassing any shape/theme the phone applies. */
@@ -451,14 +500,21 @@ static void draw_layer(JNIEnv *E, jobject d, int inset) {
 }
 
 /* Returns 1 if the app's APK had to be opened. The name is already known. */
-static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, uint8_t **text) {
+static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, uint32_t **text) {
     if ((*E)->PushLocalFrame(E, 32)) { jex(); return 0; }
-    int saved = 0, opened = 0;
+    int opened = 0;
+    char *path = NULL, *head = NULL;          /* "path\nheader" from IconCache.entry */
     if (j.Cache) {
-        saved = (*E)->CallStaticBooleanMethod(E, j.Cache, j.cacheLoad, g_act->clazz, ri, j.iconBmp);
-        if (jex()) saved = 0;
+        jstring s = (*E)->CallStaticObjectMethod(E, j.Cache, j.cacheEntry, g_act->clazz, ri,
+                                                 (jint)g_icon);
+        if (!jex() && s) {
+            const char *u = (*E)->GetStringUTFChars(E, s, NULL);   /* this thread's E */
+            if (u) { path = strdup(u); (*E)->ReleaseStringUTFChars(E, s, u); }
+        }
+        head = path ? strchr(path, '\n') : NULL;
+        if (head) { *head++ = 0; *icon = load_icon(path, head); }
     }
-    if (!saved) {
+    if (!*icon) {
         opened = 1;
         jobject d = own_icon(E, ri);
         if (d) {
@@ -479,14 +535,11 @@ static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, 
                 (*E)->CallStaticVoidMethod(E, j.IconStyle, j.style, g_act->clazz, ri, j.iconBmp);
                 jex();
             }
-            if (j.Cache) {
-                (*E)->CallStaticVoidMethod(E, j.Cache, j.cacheSave, g_act->clazz, ri, j.iconBmp);
-                jex();
-            }
-            saved = 1;
+            *icon = pack_bitmap(E, j.iconBmp, g_icon, g_icon);
+            if (*icon && head) save_icon(path, head, *icon);
         }
     }
-    if (saved) *icon = grab_pixels(E, j.iconBmp, g_icon, g_icon);
+    free(path);
     jobject lab = STR(name);
     if (!jex() && lab) {
         jobject cut = (*E)->CallStaticObjectMethod(E, j.TextUtils, j.ellipsize, lab, j.paint,
@@ -497,7 +550,7 @@ static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, 
             VOID(j.textBmp, j.erase, (jint)0);
             VOID(j.textCanvas, j.drawText, s, (double)(g_tw / 2.0f),
                  (double)(g_th / 2.0f + 12.0f * g_textscale * 0.35f), j.paint);
-            if (!jex()) *text = grab_alpha(E, j.textBmp, g_tw, g_th);
+            if (!jex()) *text = pack_alpha(E, j.textBmp, g_tw, g_th);
         }
     }
     (*E)->PopLocalFrame(E, NULL);
@@ -558,6 +611,7 @@ static void *loader_thread(void *arg) {
         jobject ri = NULL;
         uint32_t gen = g_gen;
         char *name = NULL;
+        int small = g_small, bits = g_bits, gray = g_gray;   /* a change bumps g_gen or re-drops */
         if (i >= 0) {
             g_apps[i].tried = 1;
             ri = (*env)->NewLocalRef(env, g_apps[i].ri);
@@ -576,26 +630,32 @@ static void *loader_thread(void *arg) {
             continue;
         }
         uint32_t *icon = NULL;
-        uint8_t *text = NULL;
+        uint32_t *text = NULL;
         if (ri) {
             if (name) opened += render_app(env, ri, name, &icon, &text);
             (*env)->DeleteLocalRef(env, ri);
         }
-        apps_lock();
-        if (icon && g_small == 1) {
+        if (icon && small == 1) {           /* outside the lock: the screen need not wait */
             size_t px = (size_t)g_icon * g_icon;
-            uint16_t *s = malloc(px * 2);
-            if (s) for (size_t k = 0; k < px; k++) {
-                uint32_t p = icon[k];
-                s[k] = 0;                              /* 0 = see-through */
-                if (p >> 24) {
-                    s[k] = to565(tone(p | 0xff000000u, g_bits, g_gray));
-                    if (!s[k]) s[k] = 1;
-                }
-            }
+            uint32_t *raw = unpack(icon, g_icon, g_icon, 4);
+            uint16_t *s = raw ? malloc(px * 2) : NULL;
             free(icon);
-            icon = (uint32_t *)s;
+            icon = NULL;                    /* never leave 32-bit where 16-bit is expected */
+            if (s) {
+                for (size_t k = 0; k < px; k++) {
+                    uint32_t p = raw[k];
+                    s[k] = 0;               /* 0 = see-through */
+                    if (p >> 24) {
+                        s[k] = to565(tone(p | 0xff000000u, bits, gray));
+                        if (!s[k]) s[k] = 1;
+                    }
+                }
+                icon = pack(s, (size_t)g_icon * 2, g_icon, g_icon, 2);
+                free(s);
+            }
+            free(raw);
         }
+        apps_lock();
         /* the list may have changed, or the row scrolled far away, meanwhile */
         if (gen == g_gen && g_apps[i].tried) {
             if (icon) { free(g_apps[i].icon); g_apps[i].icon = icon; icon = NULL; }
@@ -772,67 +832,104 @@ static inline uint16_t *row565(const ANativeWindow_Buffer *b, int y) {
     return (uint16_t *)b->bits + (size_t)y * b->stride;
 }
 
+/* eight pixels at a time on ARM; s need not be aligned */
+static void over_row(uint32_t *d, const uint8_t *s, int n) {
+    int c = 0;
+#if defined(__ARM_NEON) && !defined(NO_NEON)
+    for (; c + 8 <= n; c += 8) {
+        uint8x8x4_t sp = vld4_u8(s + c * 4);
+        if (!any8(sp.val[3])) continue;
+        uint8x8x4_t dp = vld4_u8((const uint8_t *)(d + c));
+        uint8x8_t ia = vmvn_u8(sp.val[3]);
+        for (int k = 0; k < 4; k++) dp.val[k] = over8(sp.val[k], dp.val[k], ia);
+        vst4_u8((uint8_t *)(d + c), dp);
+    }
+#endif
+    for (; c < n; c++) d[c] = over(get32(s + c * 4), d[c]);
+}
+
+/* the same for white with coverage a */
+static void white_row(uint32_t *d, const uint8_t *a, int n) {
+    int c = 0;
+#if defined(__ARM_NEON) && !defined(NO_NEON)
+    for (; c + 8 <= n; c += 8) {
+        uint8x8_t v = vld1_u8(a + c);              /* white: every channel is the alpha */
+        if (!any8(v)) continue;
+        uint8x8x4_t dp = vld4_u8((const uint8_t *)(d + c));
+        uint8x8_t ia = vmvn_u8(v);
+        for (int k = 0; k < 4; k++) dp.val[k] = over8(v, dp.val[k], ia);
+        vst4_u8((uint8_t *)(d + c), dp);
+    }
+#endif
+    for (; c < n; c++)
+        if (a[c]) d[c] = over(a[c] * 0x01010101u, d[c]);
+}
+
+/* src is packed: 565 on a 16-bit screen, else RGBA. See-through stretches cost nothing. */
 static void blit(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int sh, int x, int y) {
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = x + sw > b->width ? b->width - x : sw;
     int y1 = y + sh > b->height ? b->height - y : sh;
-    if (b->format == FMT_565) {
-        for (int r = y0; r < y1; r++) {
-            uint16_t *d = row565(b, y + r) + x;
-            const uint16_t *s = (const uint16_t *)src + (size_t)r * sw;
-            for (int c = x0; c < x1; c++) if (s[c]) d[c] = s[c];
-        }
-        return;
-    }
+    int bpp = b->format == FMT_565 ? 2 : 4;
     for (int r = y0; r < y1; r++) {
-        uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
-        const uint32_t *s = src + (size_t)r * sw;
-        int c = x0;
-#if defined(__ARM_NEON) && !defined(NO_NEON)
-        for (; c + 8 <= x1; c += 8) {                  /* ARM: eight pixels at a time */
-            uint8x8x4_t sp = vld4_u8((const uint8_t *)(s + c));
-            if (!any8(sp.val[3])) continue;
-            uint8x8x4_t dp = vld4_u8((const uint8_t *)(d + c));
-            uint8x8_t ia = vmvn_u8(sp.val[3]);
-            for (int k = 0; k < 4; k++) dp.val[k] = over8(sp.val[k], dp.val[k], ia);
-            vst4_u8((uint8_t *)(d + c), dp);
+        const uint8_t *s = (const uint8_t *)src + src[r];
+        for (int c = 0, n; c < x1; c += n) {
+            int kind = *s & 0xc0;
+            n = (*s++ & 63) + 1;
+            if (kind == PACK_SKIP) continue;
+            const uint8_t *v = s;
+            s += kind == PACK_RUN ? bpp : n * bpp;
+            int from = c > x0 ? c : x0, to = c + n < x1 ? c + n : x1;
+            if (from >= to) continue;
+            if (bpp == 2) {
+                uint16_t *d = row565(b, y + r);
+                for (int k = from; k < to; k++) {
+                    uint16_t p = get16(kind == PACK_RUN ? v : v + (k - c) * 2);
+                    if (p) d[x + k] = p;
+                }
+                continue;
+            }
+            uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride;
+            if (kind == PACK_RUN) {
+                uint32_t p = get32(v);
+                for (int k = from; k < to; k++) d[x + k] = over(p, d[x + k]);
+            } else {
+                over_row(d + (x + from), v + (from - c) * 4, to - from);
+            }
         }
-#endif
-        for (; c < x1; c++) d[c] = over(s[c], d[c]);
     }
 }
 
-static void blit_text(const ANativeWindow_Buffer *b, const uint8_t *src, int sw, int sh, int x, int y) {
+static void blit_text(const ANativeWindow_Buffer *b, const uint32_t *src, int sw, int sh, int x, int y) {
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = x + sw > b->width ? b->width - x : sw;
     int y1 = y + sh > b->height ? b->height - y : sh;
-    if (b->format == FMT_565) {
-        for (int r = y0; r < y1; r++) {
-            uint16_t *d = row565(b, y + r) + x;
-            const uint8_t *s = src + (size_t)r * sw;
-            for (int c = x0; c < x1; c++) {
-                if (s[c] == 255) d[c] = 0xffff;
-                else if (s[c]) d[c] = mix565(s[c] * 0x01010101u, d[c]);
+    for (int r = y0; r < y1; r++) {
+        const uint8_t *s = (const uint8_t *)src + src[r];
+        for (int c = 0, n; c < x1; c += n) {
+            int kind = *s & 0xc0;
+            n = (*s++ & 63) + 1;
+            if (kind == PACK_SKIP) continue;
+            const uint8_t *v = s;
+            s += kind == PACK_RUN ? 1 : n;
+            int from = c > x0 ? c : x0, to = c + n < x1 ? c + n : x1;
+            if (from >= to) continue;
+            if (b->format == FMT_565) {
+                uint16_t *d = row565(b, y + r);
+                for (int k = from; k < to; k++) {
+                    uint8_t a = kind == PACK_RUN ? *v : v[k - c];
+                    if (a == 255) d[x + k] = 0xffff;
+                    else if (a) d[x + k] = mix565(a * 0x01010101u, d[x + k]);
+                }
+                continue;
+            }
+            uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride;
+            if (kind == PACK_RUN) {
+                for (int k = from; k < to; k++) d[x + k] = over(*v * 0x01010101u, d[x + k]);
+            } else {
+                white_row(d + (x + from), v + (from - c), to - from);
             }
         }
-        return;
-    }
-    for (int r = y0; r < y1; r++) {
-        uint32_t *d = (uint32_t *)b->bits + (size_t)(y + r) * b->stride + x;
-        const uint8_t *s = src + (size_t)r * sw;
-        int c = x0;
-#if defined(__ARM_NEON) && !defined(NO_NEON)
-        for (; c + 8 <= x1; c += 8) {
-            uint8x8_t a = vld1_u8(s + c);              /* white: every channel is the alpha */
-            if (!any8(a)) continue;
-            uint8x8x4_t dp = vld4_u8((const uint8_t *)(d + c));
-            uint8x8_t ia = vmvn_u8(a);
-            for (int k = 0; k < 4; k++) dp.val[k] = over8(a, dp.val[k], ia);
-            vst4_u8((uint8_t *)(d + c), dp);
-        }
-#endif
-        for (; c < x1; c++)
-            if (s[c]) d[c] = over(s[c] * 0x01010101u, d[c]);
     }
 }
 
@@ -1333,6 +1430,7 @@ static void init_choreographer(void) {
 static void start_dock(const char *action);
 static void apply_frame_rate(void);
 static void release_memory(void);
+static void trim_for_pressure(void);
 
 /* One pass: sync with the UI thread, handle input, ask for a frame. */
 static void service(void) {
@@ -1341,8 +1439,9 @@ static void service(void) {
     AInputQueue *q = s_q;
     int resumed = s_resumed, redraw = s_redraw, evt = s_resume_evt;
     g_quit = s_quit;
+    int lowmem = s_lowmem;
     int ctop = s_ctop, cbot = s_cbot;
-    s_redraw = 0; s_resume_evt = 0;
+    s_redraw = 0; s_resume_evt = 0; s_lowmem = 0;
     unlock();
 
     if (w != g_win) {
@@ -1366,6 +1465,7 @@ static void service(void) {
     if (g_resumed && !resumed && !g_quit)        /* leaving home: the dock may auto-hide */
         start_dock("app.mrgemstar.appdrawer.DOCK_AWAY");
     g_resumed = resumed;
+    if (lowmem) trim_for_pressure();
     if (redraw) g_dirty = 1;
     if (atomic_exchange(&a_loaded, 0)) g_dirty = 1;
     if (g_win) relayout(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
@@ -1435,6 +1535,18 @@ static void release_memory(void) {
     }
     g_first_row = g_end_row = 0;               /* nothing for the loader to fetch */
     g_gen++;
+    apps_unlock();
+    free(g_band);
+    g_band = NULL; g_band_w = 0;
+    collect_garbage(E);
+    release_pages();
+}
+
+/* Android is short of memory: keep only what is on screen until the next time we come home. */
+static void trim_for_pressure(void) {
+    apps_lock();
+    g_keep = 0;
+    trim_icons(g_first_row, g_end_row);
     apps_unlock();
     free(g_band);
     g_band = NULL; g_band_w = 0;
@@ -1644,6 +1756,7 @@ static void wake(void) {
 }
 static void post_redraw(void) { lock(); s_redraw = 1; unlock(); wake(); }
 
+static void on_low_memory(ANativeActivity *a) { (void)a; lock(); s_lowmem = 1; unlock(); wake(); }
 static void on_resume(ANativeActivity *a) {
     (void)a; lock(); s_resumed = 1; s_redraw = 1; s_resume_evt = 1; unlock(); wake();
 }
@@ -1687,7 +1800,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     g_resumed = g_quit = g_dirty = 0; g_check = 1;
     g_W = g_H = 0; g_scroll = g_vel = 0; g_touching = 0; g_press = -1;
     s_win = NULL; s_q = NULL;
-    s_resumed = s_redraw = s_resume_evt = s_quit = 0;
+    s_resumed = s_redraw = s_resume_evt = s_quit = s_lowmem = 0;
     s_ctop = s_cbot = 0; g_top = g_bot = 0;
     atomic_store(&a_win, NULL);
     atomic_store(&a_q, NULL);
@@ -1707,6 +1820,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     ANativeActivityCallbacks *c = a->callbacks;
     c->onResume = on_resume;
     c->onPause = on_pause;
+    c->onLowMemory = on_low_memory;
     c->onDestroy = on_destroy;
     c->onWindowFocusChanged = on_focus;
     c->onConfigurationChanged = on_config;

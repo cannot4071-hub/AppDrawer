@@ -2,6 +2,7 @@
 # Checks the launcher and Smart Dock behaviour on a CI emulator.
 # Run after smoke_test.sh, which installs the app and starts the dock.
 set -euo pipefail
+. "$(dirname "$0")/common.sh"
 PKG=app.mrgemstar.appdrawer
 mkdir -p test-output
 failed=0
@@ -12,7 +13,7 @@ read -r W H <<< "$(adb shell wm size | tr -d '\r' | tail -n 1 | grep -o '[0-9]*x
 DPI=$(adb shell wm density | tr -d '\r' | tail -n 1 | grep -o '[0-9]*$')
 dp() { echo $(($1 * DPI / 160)); }
 
-home() { adb shell am start -W -n "$PKG/android.app.NativeActivity" > /dev/null; sleep 3; }
+home() { start_app -n "$PKG/android.app.NativeActivity" > /dev/null; sleep 3; }
 # our activity has focus, as opposed to whatever it launched
 # ("dumpsys window windows" has no mCurrentFocus line on Android 10+, so ask for everything.
 #  Captured first: with pipefail, "adb | grep -q" can fail just because grep stopped early.)
@@ -97,7 +98,7 @@ fi
 # ---- A-Z bar switched off in Dock Settings
 adb shell wm size reset
 H=$((H * 2))
-adb shell am start -W -n "$PKG/.DockIcon" > /dev/null; sleep 3
+start_app -n "$PKG/.DockIcon" > /dev/null; sleep 3
 bounds=""
 for attempt in 1 2 3 4 5 6 7 8; do
   adb shell rm -f /data/local/tmp/ui.xml || true

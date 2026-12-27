@@ -15,7 +15,7 @@ import java.util.Locale;
  */
 public final class IconCache {
     private static volatile boolean opened;          /* an APK was opened for a name since last asked */
-    private static byte[] pixels;           /* reused; guarded by the class lock */
+    private static byte[] pixels;           /* the dock's; reused, guarded by the class lock */
 
     /** Changes with the app's version, a system update or the language. */
     private static String stamp(Context c, String pkg) throws PackageManager.NameNotFoundException {
@@ -53,13 +53,18 @@ public final class IconCache {
         return was;
     }
 
-    /** Launcher: fills the bitmap if this icon is saved. */
-    public static boolean load(Context c, ResolveInfo ri, Bitmap into) {
-        return load(c, ri.activityInfo.packageName, ri.activityInfo.name, into);
-    }
-
-    public static void save(Context c, ResolveInfo ri, Bitmap icon) {
-        save(c, ri.activityInfo.packageName, ri.activityInfo.name, icon);
+    /**
+     * Launcher: the file an icon is kept in, a newline, then what that file must start with.
+     * The native code reads and writes the file itself (packed, see src/pack.h). Null if the
+     * app has gone.
+     */
+    public static String entry(Context c, ResolveInfo ri, int width) {
+        String pkg = ri.activityInfo.packageName, key = pkg + "/" + ri.activityInfo.name;
+        try {
+            return file(c, key, width) + "\n" + header(c, key, pkg) + " rle1";
+        } catch (PackageManager.NameNotFoundException gone) {
+            return null;
+        }
     }
 
     /* Also changes with "Icon shapes and zoom" and with dark mode. */
@@ -70,14 +75,14 @@ public final class IconCache {
                 + (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK);
     }
 
-    private static File file(Context c, String key, Bitmap b) {
-        return new File(c.getCacheDir(), "icon" + b.getWidth() + "_" + Integer.toHexString(key.hashCode()));
+    private static File file(Context c, String key, int width) {
+        return new File(c.getCacheDir(), "icon" + width + "_" + Integer.toHexString(key.hashCode()));
     }
 
     static synchronized boolean load(Context c, String pkg, String cls, Bitmap into) {
         String key = pkg + "/" + cls;
         try {
-            DataInputStream in = new DataInputStream(new FileInputStream(file(c, key, into)));
+            DataInputStream in = new DataInputStream(new FileInputStream(file(c, key, into.getWidth())));
             try {
                 if (!in.readUTF().equals(header(c, key, pkg))) return false;
                 int size = into.getByteCount();
@@ -99,7 +104,7 @@ public final class IconCache {
             int size = icon.getByteCount();
             if (pixels == null || pixels.length < size) pixels = new byte[size];
             icon.copyPixelsToBuffer(ByteBuffer.wrap(pixels, 0, size));
-            File to = file(c, key, icon), tmp = new File(to.getPath() + ".tmp");
+            File to = file(c, key, icon.getWidth()), tmp = new File(to.getPath() + ".tmp");
             DataOutputStream out = new DataOutputStream(new FileOutputStream(tmp));
             try {
                 out.writeUTF(header(c, key, pkg));

@@ -13,6 +13,7 @@ void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 void *memcpy(void *, const void *, size_t); void *memset(void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
 size_t strlen(const char *); int strcmp(const char *, const char *);
+char *strchr(const char *, int);
 int strcasecmp(const char *, const char *); char *strdup(const char *);
 int usleep(unsigned int);
 typedef long pthread_t;

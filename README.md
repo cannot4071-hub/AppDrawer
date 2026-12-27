@@ -28,6 +28,8 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - "DRAM usage counter" (off by default, under "Debug options"): App Drawer's own memory (PSS) in the top-left corner,
   updated every 200 to 2000 ms. Needs "Display over other apps".
 - App names and icons are saved after they are first read, so other apps' APKs are not reopened.
+- The home screen keeps icons and labels compressed (lossless) in memory and draws them from that
+  form. When Android runs low on memory it keeps only what is on screen.
 - "Unload off-screen icons" (on by default): keeps only the icons on screen plus one row each
   way.
 - Leaving the home screen always drops the launcher's and dock's icons; they reload when needed.
@@ -83,6 +85,7 @@ with its ReadMe.txt (both are also packaged in the APK).
 
 ## Source
 - `src/appdrawer.c`        the launcher
+- `src/pack.h`             lossless packing of icons and labels in memory and on disk
 - `java/`                   Smart Dock
 - `AndroidManifest.xml`, `res/`
 - `build_ndk.sh`           NDK/SDK build, used by GitHub Actions
@@ -91,5 +94,6 @@ with its ReadMe.txt (both are also packaged in the APK).
 - `ci/feature_test.sh`     dock drag distance, edge taps and edge scrolling (run by the smoke test)
 - `ci/limit_test.sh`       the process limit is set only once the permission is granted
 - `ci/dock_list_test.sh`   the dock lists running apps without Shizuku
+- `ci/common.sh`           time limit on every adb call, and app starting that works on Android 5
 - `ci/check_apk.sh`        minimum Android version, the four CPU types, v1 signature
 - `tools/sandbox/`         zig build used for the first APK

@@ -10,7 +10,7 @@ OUT="$ROOT/build"; rm -rf "$OUT"; mkdir -p "$OUT/apk"
 ZIG=(python3 -m ziglang cc)
 # symbols each system library provides (only what the app uses)
 declare -A SYMS=(
-  [c]="pthread_create pthread_join usleep clock_gettime malloc calloc free qsort memcpy memset strlen strcmp strcasecmp strdup"
+  [c]="pthread_create pthread_join usleep clock_gettime malloc calloc free qsort memcpy memset memcmp realloc strlen strcmp strcasecmp strdup strchr fopen fread fwrite fclose rename remove"
   [dl]="dlopen dlsym"
   [m]="expf"
   [log]="__android_log_print"

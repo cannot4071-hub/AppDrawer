@@ -45,6 +45,7 @@ jobs:
   test:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 45          # a stuck emulator fails instead of running for hours
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +68,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 35      # shorter than the job's, so the results below are still uploaded
         with:
           api-level: ${{ matrix.api-level }}
           arch: ${{ matrix.arch }}

@@ -2,6 +2,7 @@
 # Checks that the dock lists running apps without Shizuku once DUMP and usage stats are granted.
 # Run after smoke_test.sh, which installs the app and allows the overlay.
 set -euo pipefail
+. "$(dirname "$0")/common.sh"
 PKG=app.mrgemstar.appdrawer
 mkdir -p test-output
 
@@ -10,11 +11,11 @@ read -r W H <<< "$(adb shell wm size | tr -d '\r' | tail -n 1 | grep -o '[0-9]*x
 adb shell pm grant "$PKG" android.permission.DUMP
 adb shell pm grant "$PKG" android.permission.PACKAGE_USAGE_STATS
 adb shell am force-stop "$PKG"
-adb shell am start -W -n "$PKG/android.app.NativeActivity" > /dev/null
+start_app -n "$PKG/android.app.NativeActivity" > /dev/null
 sleep 5
-adb shell am start -W -a android.settings.SETTINGS > /dev/null     # something to list
+start_app -a android.settings.SETTINGS > /dev/null     # something to list
 sleep 3
-adb shell am start -W -n "$PKG/android.app.NativeActivity" > /dev/null
+start_app -n "$PKG/android.app.NativeActivity" > /dev/null
 sleep 3
 adb logcat -c || true
 adb shell input swipe $((W - 3)) $((H / 2)) $((W / 3)) $((H / 2)) 400     # open the dock

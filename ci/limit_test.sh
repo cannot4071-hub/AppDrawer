@@ -2,6 +2,7 @@
 # Checks "Auto-set process limit": nothing without SET_PROCESS_LIMIT, the chosen limit with it.
 # Run after smoke_test.sh has installed the app.
 set -euo pipefail
+. "$(dirname "$0")/common.sh"
 PKG=app.mrgemstar.appdrawer
 PERMISSION=android.permission.SET_PROCESS_LIMIT
 mkdir -p test-output
@@ -11,7 +12,7 @@ apk=$(adb shell pm path "$PKG" | tr -d '\r' | head -n 1 | sed 's/^package://')
 limit() { adb shell "CLASSPATH='$apk' app_process /system/bin $PKG.ProcessLimit $1" | tr -d '\r' | grep '^limit=' | cut -d= -f2; }
 relaunch() {
   adb shell am force-stop "$PKG"
-  adb shell am start -W -n "$PKG/android.app.NativeActivity" > /dev/null
+  start_app -n "$PKG/android.app.NativeActivity" > /dev/null
   sleep 10
 }
 check() {  # $1 = expected, $2 = description

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs on the CI emulator: install, open, scroll, and fail if the app crashed.
 set -euo pipefail
+. "$(dirname "$0")/common.sh"
 PKG=app.mrgemstar.appdrawer
 mkdir -p test-output
-adb install -r build/*.apk
+ADB_TIMEOUT=240 adb install -r build/*.apk
 adb logcat -c || true     # some emulator images refuse; old lines in the log do no harm
-adb shell am start -W -n "$PKG/android.app.NativeActivity"
+start_app -n "$PKG/android.app.NativeActivity"
 sleep 10
 # a fresh install shows the how-to window once; close it
 ok=""
@@ -23,7 +24,7 @@ adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
 sleep 2
 # start over, so memory is measured without that window; it must not come back
 adb shell am force-stop "$PKG"
-adb shell am start -W -n "$PKG/android.app.NativeActivity"
+start_app -n "$PKG/android.app.NativeActivity"
 sleep 10
 windows=$(adb shell dumpsys activity activities)
 if grep -qE "ResumedActivity.*$PKG/\.?[a-z.]*Welcome" <<< "$windows"; then
@@ -61,10 +62,9 @@ adb logcat -d -b crash > test-output/crash.txt
 if grep -q "$PKG" test-output/crash.txt; then
   echo "App crashed:"; cat test-output/crash.txt; exit 1
 fi
-SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 # before Android 6 the overlay permission comes with the install
 if [ "$SDK" -ge 23 ]; then adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow; fi
-adb shell am start -W -n "$PKG/.DockIcon"
+start_app -n "$PKG/.DockIcon"
 sleep 5
 services=$(adb shell dumpsys activity services "$PKG")
 grep -q DockService <<< "$services" || { adb logcat -d > test-output/logcat.txt; echo "Dock did not start"; exit 1; }
