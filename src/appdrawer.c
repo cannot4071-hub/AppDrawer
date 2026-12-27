@@ -49,6 +49,7 @@ typedef struct {
     uint32_t *icon;           /* packed (pack.h): premultiplied RGBA, or 565 */
     uint32_t *text;           /* packed label coverage; it is always white */
     int tried;                /* the loader has taken it */
+    char *src;                /* the APK's path: a new one means the app was updated */
 } App;
 
 /* ---------- state owned by the render thread ---------- */
@@ -60,6 +61,13 @@ static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
 static int g_unload = 1;                       /* from Dock Settings */
+/* "CPU Saver": keep icons while away and redraw less. Written by the render thread under
+ * s_apps_lock; a_saver is the copy for the UI thread. */
+static int g_saver;
+static atomic_int a_saver;
+static int g_tbits = 32, g_tgray;              /* the tone 16-bit icons were made with */
+static char *g_look;                           /* language and dark mode the icons were made in */
+static int g_relabel;                          /* the language changed: read the names again */
 static int g_keep = KEEP_ROWS_UNLOAD;          /* guarded by s_apps_lock */
 static int g_fps;                              /* chosen home screen rate */
 static double g_period, g_next;                /* 0: every vsync; else when to draw next */
@@ -75,6 +83,10 @@ static uint32_t *g_band;                       /* 32-bit rows waiting to be conv
 static int g_band_w;
 #include "color.h"
 #include "pack.h"
+#include "lz4.h"
+static int g_lz4;                              /* "LZ4 compression"; guarded by s_apps_lock */
+static uint32_t *g_scratch;                    /* render thread: the picture being drawn */
+static size_t g_scratch_size;
 static int g_edge_on = 1, g_edge_px = -1;      /* from Dock Settings; -1: EDGE_DP */
 static atomic_int a_labelw;                    /* widest a label may be, pixels */
 
@@ -132,7 +144,7 @@ static pthread_t g_loader;
 static atomic_flag s_lock = ATOMIC_FLAG_INIT;
 static ANativeWindow *s_win;
 static AInputQueue *s_q;
-static int s_resumed, s_redraw, s_resume_evt, s_quit, s_lowmem;
+static int s_resumed, s_redraw, s_resume_evt, s_quit, s_lowmem, s_config;
 static int s_ctop, s_cbot;         /* content rect from the system */
 static _Atomic(ANativeWindow *) a_win;   /* what the render thread is using */
 static _Atomic(AInputQueue *) a_q;
@@ -157,7 +169,8 @@ static double now(void) {
 static struct {
     jmethodID getPM, getRes, startActivity;
     jclass IconStyle, Cache;
-    jmethodID style, cacheLabel, cacheOpened, cacheEntry;
+    jmethodID style, cacheLabel, cacheOpened, cacheEntry, cacheLook;
+    jfieldID sourceDir;
     jclass Intent, Uri, TextUtils;
     jmethodID intentNew, addCategory, setClassName, addFlags, setData, uriParse;
     jmethodID queryActivities, listSize, listGet;
@@ -267,6 +280,8 @@ static void init_jni(void) {
     j.name = (*E)->GetFieldID(E, AI, "name", "Ljava/lang/String;");
     j.getIconRes = mid(AI, "getIconResource", "()I");
     j.appInfo = (*E)->GetFieldID(E, AI, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
+    j.sourceDir = (*E)->GetFieldID(E, cls("android/content/pm/ApplicationInfo"), "sourceDir",
+                                   "Ljava/lang/String;");
     j.toString = mid(cls("java/lang/CharSequence"), "toString", "()Ljava/lang/String;");
 
     jclass Bitmap = cls("android/graphics/Bitmap");
@@ -314,6 +329,7 @@ static void init_jni(void) {
         j.cacheLabel = smid(j.Cache, "label", "(Landroid/content/Context;"
                             "Landroid/content/pm/ResolveInfo;)Ljava/lang/String;");
         j.cacheOpened = smid(j.Cache, "opened", "()Z");
+        j.cacheLook = smid(j.Cache, "look", "(Landroid/content/Context;)Ljava/lang/String;");
         j.cacheEntry = smid(j.Cache, "entry", "(Landroid/content/Context;"
                             "Landroid/content/pm/ResolveInfo;I)Ljava/lang/String;");
     }
@@ -336,7 +352,7 @@ static void init_jni(void) {
 /* ---------- app list ---------- */
 static void free_apps(App *a, int n) {
     for (int i = 0; i < n; i++) {
-        free(a[i].pkg); free(a[i].cls); free(a[i].label);
+        free(a[i].pkg); free(a[i].cls); free(a[i].label); free(a[i].src);
         free(a[i].icon); free(a[i].text);
         if (a[i].ri) (*E)->DeleteGlobalRef(E, a[i].ri);
     }
@@ -371,10 +387,19 @@ static App *query_apps(int *out_n) {
             char *pkg = dup_jstr((*E)->GetObjectField(E, ai, j.packageName));
             char *name = dup_jstr((*E)->GetObjectField(E, ai, j.name));
             int self = !strcmp(pkg, SELF_PKG) && !strcmp(name, "android.app.NativeActivity");
-            free(name);
             if (!self) {   /* hide the drawer itself, keep the Smart Dock icon */
+                jobject info = (*E)->GetObjectField(E, ai, j.appInfo);
+                char *src = dup_jstr(info ? (*E)->GetObjectField(E, info, j.sourceDir) : NULL);
+                const char *known = NULL;
+                for (int k = 0; g_saver && !g_relabel && src && k < g_napps; k++)
+                    if (!strcmp(pkg, g_apps[k].pkg) && !strcmp(name, g_apps[k].cls)
+                            && g_apps[k].src && !strcmp(src, g_apps[k].src)) {
+                        known = g_apps[k].label;
+                        break;
+                    }
                 jstring labs = NULL;
-                if (j.Cache) {
+                if (known) {
+                } else if (j.Cache) {
                     labs = (*E)->CallStaticObjectMethod(E, j.Cache, j.cacheLabel, g_act->clazz, ri);
                     if (jex()) labs = NULL;
                 } else {
@@ -382,13 +407,15 @@ static App *query_apps(int *out_n) {
                     if (!jex() && lab) labs = OBJ(lab, j.toString);
                 }
                 a[n].pkg = pkg;
-                a[n].cls = dup_jstr((*E)->GetObjectField(E, ai, j.name));
-                a[n].label = dup_jstr(labs);
+                a[n].cls = strdup(name);
+                a[n].label = known ? strdup(known) : dup_jstr(labs);
+                a[n].src = src;
                 a[n].ri = global(ri);
                 n++;
             } else {
                 free(pkg);
             }
+            free(name);
         }
         jex();
         (*E)->PopLocalFrame(E, NULL);
@@ -557,6 +584,44 @@ static int render_app(JNIEnv *E, jobject ri, const char *name, uint32_t **icon, 
     return opened;
 }
 
+/* ---------- the optional LZ4 layer ----------
+ * A squeezed picture is {0, packed size, compressed size, LZ4 bytes...}. A packed one never starts with 0. */
+static uint32_t *squeeze(uint32_t *p, int h) {
+    size_t size = p[h];
+    if (size < 64) return p;
+    uint32_t *out = malloc(size);
+    if (!out) return p;
+    /* under an eighth saved is not worth unpacking again for every frame */
+    size_t n = lz4_compress((const uint8_t *)p, size, (uint8_t *)(out + 3), size - size / 8 - 12);
+    if (!n) { free(out); return p; }           /* not worth it: keep it as it is */
+    out[0] = 0;
+    out[1] = (uint32_t)size;
+    out[2] = (uint32_t)n;
+    free(p);
+    uint32_t *fit = realloc(out, 12 + n);      /* hand the unused room back */
+    return fit ? fit : out;
+}
+
+/* What to draw from: p itself, or p unpacked into the one scratch buffer. NULL if it can't. */
+static const uint32_t *open_picture(const uint32_t *p) {
+    if (p[0]) return p;
+    size_t size = p[1];
+    if (size > g_scratch_size) {
+        uint32_t *more = realloc(g_scratch, size);
+        if (!more) return NULL;
+        g_scratch = more;
+        g_scratch_size = size;
+    }
+    if (!lz4_decompress((const uint8_t *)(p + 3), p[2], (uint8_t *)g_scratch, size)) return NULL;
+    return g_scratch;
+}
+
+static void free_scratch(void) {
+    free(g_scratch);
+    g_scratch = NULL;
+    g_scratch_size = 0;
+}
+
 /* ---------- icon loader thread ---------- */
 static int first_missing(int from, int to) {
     if (from < 0) from = 0;
@@ -605,6 +670,8 @@ static void *loader_thread(void *arg) {
     if ((*vm)->AttachCurrentThread(vm, (void *)&env, NULL) != 0) return NULL;
     atomic_store(&a_loader, ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS));
     int opened = 0;             /* APKs opened since the last clean-up */
+    int owed = 0;               /* CPU Saver: icons on screen that have not been drawn yet */
+    double told = 0;            /* when the screen was last asked to draw them */
     while (!atomic_load(&a_stop)) {
         apps_lock();
         int i = next_wanted();
@@ -612,6 +679,7 @@ static void *loader_thread(void *arg) {
         uint32_t gen = g_gen;
         char *name = NULL;
         int small = g_small, bits = g_bits, gray = g_gray;   /* a change bumps g_gen or re-drops */
+        int lz = g_lz4;
         if (i >= 0) {
             g_apps[i].tried = 1;
             ri = (*env)->NewLocalRef(env, g_apps[i].ri);
@@ -623,6 +691,11 @@ static void *loader_thread(void *arg) {
                 collect_garbage(env);
                 release_pages();
                 opened = 0;
+            }
+            if (owed) {
+                owed = 0;
+                atomic_store(&a_loaded, 1);
+                wake();
             }
             int fd, events;
             void *data;
@@ -655,12 +728,19 @@ static void *loader_thread(void *arg) {
             }
             free(raw);
         }
+        if (lz) {
+            if (icon) icon = squeeze(icon, g_icon);
+            if (text) text = squeeze(text, g_th);
+        }
         apps_lock();
         /* the list may have changed, or the row scrolled far away, meanwhile */
         if (gen == g_gen && g_apps[i].tried) {
             if (icon) { free(g_apps[i].icon); g_apps[i].icon = icon; icon = NULL; }
             if (text) { free(g_apps[i].text); g_apps[i].text = text; text = NULL; }
         }
+        int saver = g_saver;
+        int from = g_first_row * g_row_cols, to = g_end_row * g_row_cols;
+        int shown = i >= from && i < to, more = first_missing(from, to) >= 0;
         apps_unlock();
         free(icon); free(text); free(name);
         /* during a long run too: every other app's APK stays in memory until collected */
@@ -668,6 +748,14 @@ static void *loader_thread(void *arg) {
             collect_garbage(env);
             release_pages();
             opened = 0;
+        }
+        /* CPU Saver: draw when the screen's icons are all in (or every 100 ms of a slow load),
+         * and not at all for the rows loaded ahead */
+        if (saver) {
+            if (shown) owed = 1;
+            if (!owed || (more && now() - told < 0.1)) continue;
+            owed = 0;
+            told = now();
         }
         atomic_store(&a_loaded, 1);
         wake();
@@ -1060,9 +1148,11 @@ static void az_jump(float y) {
  * apps more than g_keep rows above or below what is visible. */
 static void trim_icons(int first_row, int end_row) {
     int from = (first_row - g_keep) * g_cols, to = (end_row + g_keep) * g_cols;
+    /* CPU Saver keeps the top screen too: coming home starts there */
+    int top = g_saver && g_keep > 0 ? (end_row - first_row + g_keep) * g_cols : 0;
     for (int i = 0; i < g_napps; i++) {
         App *a = &g_apps[i];
-        if ((i >= from && i < to) || (!a->tried && !a->icon && !a->text)) continue;
+        if (i < top || (i >= from && i < to) || (!a->tried && !a->icon && !a->text)) continue;
         free(a->icon); free(a->text);
         a->icon = NULL; a->text = NULL;
         a->tried = 0;
@@ -1088,10 +1178,16 @@ static int draw_scene(const ANativeWindow_Buffer *b, int oy, int height, int sc,
             App *a = &g_apps[i];
             if (i == g_press)
                 highlight(b, tx + m / 2, ty, g_cw - m, g_rowh - m, 2 * m);
-            if (a->icon && g_small == (b->format == FMT_565))
-                blit(b, a->icon, g_icon, g_icon, tx + (g_cw - g_icon) / 2, ty + m);
-            if (a->text) blit_text(b, a->text, g_tw, g_th, tx + (g_cw - g_tw) / 2,
-                              ty + m + g_icon + m / 2);
+            /* the height checks spare decompressing what this slice does not show */
+            int iy = ty + m, ly = ty + m + g_icon + m / 2;
+            if (a->icon && g_small == (b->format == FMT_565) && iy < b->height && iy + g_icon > 0) {
+                const uint32_t *p = open_picture(a->icon);
+                if (p) blit(b, p, g_icon, g_icon, tx + (g_cw - g_icon) / 2, iy);
+            }
+            if (a->text && ly < b->height && ly + g_th > 0) {
+                const uint32_t *p = open_picture(a->text);
+                if (p) blit_text(b, p, g_tw, g_th, tx + (g_cw - g_tw) / 2, ly);
+            }
             if (g_dim >= 0 && letter_of(a->label) != g_dim)
                 darken(b, tx, ty, g_cw, g_rowh);
         }
@@ -1431,6 +1527,7 @@ static void start_dock(const char *action);
 static void apply_frame_rate(void);
 static void release_memory(void);
 static void trim_for_pressure(void);
+static void check_look(void);
 
 /* One pass: sync with the UI thread, handle input, ask for a frame. */
 static void service(void) {
@@ -1439,9 +1536,9 @@ static void service(void) {
     AInputQueue *q = s_q;
     int resumed = s_resumed, redraw = s_redraw, evt = s_resume_evt;
     g_quit = s_quit;
-    int lowmem = s_lowmem;
+    int lowmem = s_lowmem, config = s_config;
     int ctop = s_ctop, cbot = s_cbot;
-    s_redraw = 0; s_resume_evt = 0; s_lowmem = 0;
+    s_redraw = 0; s_resume_evt = 0; s_lowmem = 0; s_config = 0;
     unlock();
 
     if (w != g_win) {
@@ -1466,6 +1563,7 @@ static void service(void) {
         start_dock("app.mrgemstar.appdrawer.DOCK_AWAY");
     g_resumed = resumed;
     if (lowmem) trim_for_pressure();
+    if (config) check_look();
     if (redraw) g_dirty = 1;
     if (atomic_exchange(&a_loaded, 0)) g_dirty = 1;
     if (g_win) relayout(ANativeWindow_getWidth(g_win), ANativeWindow_getHeight(g_win));
@@ -1506,7 +1604,10 @@ static int window_format(void) {
 
 static void apply_format(void) {
     int format = window_format();
-    apps_lock(); g_small = -1; apps_unlock();     /* re-tone the icons */
+    apps_lock();
+    if (!g_saver || g_bits != g_tbits || g_gray != g_tgray) g_small = -1;   /* re-tone the icons */
+    g_tbits = g_bits; g_tgray = g_gray;
+    apps_unlock();
     ANativeActivity_setWindowFormat(g_act, format);
     if (g_win) {
         ANativeWindow_setBuffersGeometry(g_win, 0, 0, format);
@@ -1525,33 +1626,70 @@ static void apply_wallpaper(void) {
     apply_format();
 }
 
-/* The home screen is gone: give its pixels back now instead of at Android's leisure. */
-static void release_memory(void) {
-    apps_lock();
+/* Frees every picture; the loader starts again from nothing. Call with apps_lock. */
+static void drop_icons(void) {
     for (int i = 0; i < g_napps; i++) {
         free(g_apps[i].icon); free(g_apps[i].text);
         g_apps[i].icon = NULL; g_apps[i].text = NULL;
         g_apps[i].tried = 0;
     }
-    g_first_row = g_end_row = 0;               /* nothing for the loader to fetch */
     g_gen++;
-    apps_unlock();
+}
+
+static void free_buffers(void) {
     free(g_band);
     g_band = NULL; g_band_w = 0;
+    free_scratch();
+}
+
+static void drop_everything(void) {
+    apps_lock();
+    g_first_row = g_end_row = 0;               /* nothing for the loader to fetch */
+    drop_icons();
+    apps_unlock();
+    free_buffers();
     collect_garbage(E);
     release_pages();
 }
 
+/* The home screen is gone: give its pixels back now instead of at Android's leisure.
+ * CPU Saver keeps the icons, and leaves Java's memory to Java. */
+static void release_memory(void) {
+    if (g_saver) free_buffers();
+    else drop_everything();
+}
+
 /* Android is short of memory: keep only what is on screen until the next time we come home. */
 static void trim_for_pressure(void) {
+    if (g_saver && !g_win) {                   /* kept while away: now they have to go */
+        drop_everything();
+        return;
+    }
     apps_lock();
     g_keep = 0;
     trim_icons(g_first_row, g_end_row);
     apps_unlock();
-    free(g_band);
-    g_band = NULL; g_band_w = 0;
+    free_buffers();
     collect_garbage(E);
     release_pages();
+}
+
+/* Language or dark mode may have changed. Kept icons and names would be out of date. */
+static void check_look(void) {
+    if (!j.Cache || (*E)->PushLocalFrame(E, 8)) { jex(); return; }
+    jstring s = (*E)->CallStaticObjectMethod(E, j.Cache, j.cacheLook, g_act->clazz);
+    if (!jex() && s) {
+        char *look = dup_jstr(s);
+        if (look && g_look && strcmp(look, g_look) && g_saver) {
+            apps_lock();
+            drop_icons();
+            apps_unlock();
+            g_relabel = 1; g_check = 1; g_dirty = 1;
+        }
+        free(g_look);
+        g_look = look;
+    }
+    (*E)->PopLocalFrame(E, NULL);
 }
 
 /* The fastest refresh rate the screen offers. */
@@ -1625,18 +1763,37 @@ static void read_prefs(void) {
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("unload"), 1) != 0;
         int fps = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("fps"), (jint)-1);
+        int lz = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("lz4_on"), 0) != 0;
         int depth_on = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("depth_on"), 0) != 0;
         int depth = (*E)->CallIntMethod(E, prefs,
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("depth"), (jint)16);
         int gray = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("gray_on"), 0) != 0;
+        int saver = (*E)->CallBooleanMethod(E, prefs,
+            mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("cpu_saver"), 0) != 0;
         if (!jex()) {
             g_unload = unload;
             apps_lock();
+            g_saver = saver;
+            atomic_store(&a_saver, saver);
             g_keep = unload ? KEEP_ROWS_UNLOAD : KEEP_ROWS;
             apps_unlock();
             set_fps(fps);
+            if (!saver) g_dirty = 1;   /* with the saver, only real changes below redraw */
+        }
+        if (!jex() && lz != g_lz4) {           /* load everything again in the chosen form */
+            apps_lock();
+            g_lz4 = lz;
+            for (int i = 0; i < g_napps; i++) {
+                free(g_apps[i].icon); free(g_apps[i].text);
+                g_apps[i].icon = NULL; g_apps[i].text = NULL;
+                g_apps[i].tried = 0;
+            }
+            g_gen++;
+            apps_unlock();
+            if (!lz) free_scratch();
             g_dirty = 1;
         }
         if (!jex() && rev != g_rev) {          /* redraw icons, old ones stay until ready */
@@ -1669,15 +1826,20 @@ static void refresh_apps(void) {
         int opened = (*E)->CallStaticBooleanMethod(E, j.Cache, j.cacheOpened);
         if (!jex() && opened) { collect_garbage(E); release_pages(); }
     }
+    g_relabel = 0;
     uint64_t sig = 14695981039346656037ULL;
-    for (int i = 0; i < n; i++) sig = hash_str(hash_str(hash_str(sig, a[i].pkg), a[i].cls), a[i].label);
+    for (int i = 0; i < n; i++) {
+        sig = hash_str(hash_str(hash_str(sig, a[i].pkg), a[i].cls), a[i].label);
+        if (g_saver && a[i].src) sig = hash_str(sig, a[i].src);   /* updated: a new icon */
+    }
     if (g_apps && sig == g_sig) { free_apps(a, n); return; }
 
     apps_lock();
     for (int i = 0; i < n; i++)            /* keep already rendered icons */
         for (int k = 0; k < g_napps; k++)
             if (!strcmp(a[i].pkg, g_apps[k].pkg) && !strcmp(a[i].cls, g_apps[k].cls) &&
-                !strcmp(a[i].label, g_apps[k].label)) {
+                !strcmp(a[i].label, g_apps[k].label) &&
+                (!g_saver || (a[i].src && g_apps[k].src && !strcmp(a[i].src, g_apps[k].src)))) {
                 a[i].icon = g_apps[k].icon; g_apps[k].icon = NULL;
                 a[i].text = g_apps[k].text; g_apps[k].text = NULL;
                 /* half-loaded and out-of-date ones start over */
@@ -1703,6 +1865,7 @@ static void *render_thread(void *arg) {
     init_jni();
     init_choreographer();
     read_prefs();
+    check_look();
     int loading = pthread_create(&g_loader, NULL, loader_thread, NULL) == 0;
     if (!loading) LOGE("no icon loader thread");
 
@@ -1745,6 +1908,9 @@ static void *render_thread(void *arg) {
     g_apps = NULL; g_napps = 0;
     free(g_band);
     g_band = NULL; g_band_w = 0;
+    free_scratch();
+    free(g_look);
+    g_look = NULL;
     (*vm)->DetachCurrentThread(vm);
     return NULL;
 }
@@ -1761,8 +1927,13 @@ static void on_resume(ANativeActivity *a) {
     (void)a; lock(); s_resumed = 1; s_redraw = 1; s_resume_evt = 1; unlock(); wake();
 }
 static void on_pause(ANativeActivity *a) { (void)a; lock(); s_resumed = 0; unlock(); wake(); }
-static void on_focus(ANativeActivity *a, int f) { (void)a; (void)f; post_redraw(); }
-static void on_config(ANativeActivity *a) { (void)a; post_redraw(); }
+static void on_focus(ANativeActivity *a, int f) {
+    (void)a; (void)f;
+    if (!atomic_load(&a_saver)) post_redraw();   /* focus alone changes nothing we draw */
+}
+static void on_config(ANativeActivity *a) {
+    (void)a; lock(); s_redraw = 1; s_config = 1; unlock(); wake();
+}
 static void on_win_created(ANativeActivity *a, ANativeWindow *w) {
     (void)a; lock(); s_win = w; s_redraw = 1; unlock(); wake();
 }
@@ -1800,7 +1971,7 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     g_resumed = g_quit = g_dirty = 0; g_check = 1;
     g_W = g_H = 0; g_scroll = g_vel = 0; g_touching = 0; g_press = -1;
     s_win = NULL; s_q = NULL;
-    s_resumed = s_redraw = s_resume_evt = s_quit = s_lowmem = 0;
+    s_resumed = s_redraw = s_resume_evt = s_quit = s_lowmem = s_config = 0;
     s_ctop = s_cbot = 0; g_top = g_bot = 0;
     atomic_store(&a_win, NULL);
     atomic_store(&a_q, NULL);
@@ -1811,7 +1982,9 @@ void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size
     atomic_store(&a_styled, 0);
     g_dragging = 0; g_frame_pending = 0; g_first_row = g_end_row = 0;
     g_edge_on = 1; g_edge_px = -1; g_wall = 0;
-    g_bits = 32; g_gray = 0; g_no64 = 0;
+    g_bits = 32; g_gray = 0; g_no64 = 0; g_lz4 = 0;
+    g_saver = 0; g_tbits = 32; g_tgray = 0; g_relabel = 0; g_look = NULL;
+    atomic_store(&a_saver, 0);
     color_tables();
     g_unload = 1; g_keep = KEEP_ROWS_UNLOAD; g_fps = 0; g_period = g_next = 0;
     g_az_on = 1; g_az_h = -1; g_azdrag = 0; g_dim = -1;

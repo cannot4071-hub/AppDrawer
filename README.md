@@ -25,6 +25,8 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - Dock Settings (app icon): the dock shortcut, and "Edge scroll space" on/off with its width
   (1 to 400 px per side; very large values are limited so one column of icons remains).
 - "Classic dock style" (on by default) gives the Smart Dock an old Android look.
+- "LZ4 compression" (off by default, under "Debug options"): compresses the home screen's icons
+  and labels further, for a little more CPU work while drawing. Only affects App Drawer.
 - "DRAM usage counter" (off by default, under "Debug options"): App Drawer's own memory (PSS) in the top-left corner,
   updated every 200 to 2000 ms. Needs "Display over other apps".
 - App names and icons are saved after they are first read, so other apps' APKs are not reopened.
@@ -86,6 +88,7 @@ with its ReadMe.txt (both are also packaged in the APK).
 ## Source
 - `src/appdrawer.c`        the launcher
 - `src/pack.h`             lossless packing of icons and labels in memory and on disk
+- `src/lz4.h`              the optional LZ4 layer on top of it
 - `java/`                   Smart Dock
 - `AndroidManifest.xml`, `res/`
 - `build_ndk.sh`           NDK/SDK build, used by GitHub Actions

@@ -753,6 +753,14 @@ public class DockSettings extends Activity {
                     addMemoryInterval(holder);
             }
         };
+        /* the launcher reads this when it comes back */
+        onOff("LZ4 compression", prefs.getBoolean("lz4_on", false), new Switched() {
+            public void to(boolean on) {
+                prefs.edit().putBoolean("lz4_on", on).apply();
+            }
+        });
+        page.addView(text("Packs home screen icons smaller in memory, for a little more CPU "
+                + "while scrolling.", 12));
         final SeekBar memory = onOff("DRAM usage counter", prefs.getBoolean("mem_on", false),
                 new Switched() {
                     public void to(boolean on) {
@@ -950,6 +958,16 @@ public class DockSettings extends Activity {
         }
         menu.addView(text("GPU uses more memory. After switching back to CPU, force stop "
                 + "App Drawer to get that memory back.", 12));
+        LinearLayout main = page;               /* the helper adds to "page": lend it the menu */
+        page = menu;
+        onOff("CPU Saver", prefs.getBoolean("cpu_saver", false), new Switched() {
+            public void to(boolean on) {
+                prefs.edit().putBoolean("cpu_saver", on).apply();   /* read on coming home */
+            }
+        });
+        page = main;
+        menu.addView(text("Keeps home screen icons loaded while you're in other apps, for a "
+                + "lighter return home. Uses more memory while you're away.", 12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(menu);
         AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())

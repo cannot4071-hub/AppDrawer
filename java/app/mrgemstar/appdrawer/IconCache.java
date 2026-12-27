@@ -24,6 +24,12 @@ public final class IconCache {
                 + Locale.getDefault();
     }
 
+    /** For the launcher: changes when kept icons and names would be out of date. */
+    public static String look(Context c) {
+        Configuration now = c.getResources().getConfiguration();
+        return now.locale + " " + (now.uiMode & Configuration.UI_MODE_NIGHT_MASK);
+    }
+
     /** Called by the launcher's native code. Never null. */
     public static String label(Context c, ResolveInfo ri) {
         return label(c, ri.activityInfo.packageName, ri.activityInfo.name, ri);
