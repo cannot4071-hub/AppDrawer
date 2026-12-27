@@ -61,7 +61,7 @@ static AInputQueue *g_q;
 static int g_resumed, g_quit, g_dirty, g_check = 1;
 static int g_scroll_dir = 1;                   /* last way the list moved */
 static int g_unload = 1;                       /* from Dock Settings */
-/* Keep icons while away and redraw less ("CPU Saver" switched off). Written by the render thread under
+/* Keep icons while away and redraw less ("Unload unfocused icons" switched off). Written by the render thread under
  * s_apps_lock; a_saver is the copy for the UI thread. */
 static int g_saver;
 static atomic_int a_saver;
@@ -1771,7 +1771,7 @@ static void read_prefs(void) {
             mid(Prefs, "getInt", "(Ljava/lang/String;I)I"), STR("depth"), (jint)16);
         int gray = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("gray_on"), 0) != 0;
-        /* keeping icons is what the "CPU Saver" switch turns OFF; it starts out on */
+        /* keeping icons is what the "Unload unfocused icons" switch turns OFF; it starts out on */
         int saver = (*E)->CallBooleanMethod(E, prefs,
             mid(Prefs, "getBoolean", "(Ljava/lang/String;Z)Z"), STR("cpu_saver_on"), 1) == 0;
         if (!jex()) {

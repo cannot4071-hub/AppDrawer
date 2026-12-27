@@ -954,7 +954,7 @@ public class DockSettings extends Activity {
                 + "App Drawer to get that memory back.", 12));
         LinearLayout main = page;               /* the helper adds to "page": lend it the menu */
         page = menu;
-        onOff("CPU Saver", prefs.getBoolean("cpu_saver_on", true), new Switched() {
+        onOff("Unload unfocused icons", prefs.getBoolean("cpu_saver_on", true), new Switched() {
             public void to(boolean on) {
                 prefs.edit().putBoolean("cpu_saver_on", on).apply();    /* read on coming home */
             }
