@@ -85,7 +85,7 @@ drop androidx annotations and Sui, plus its generated AIDL classes.
 `thirdparty/TepidMonkey/` is the Repetition Scrolling font by Tepid Monkey Fonts, unaltered,
 with its ReadMe.txt (both are also packaged in the APK).
 
-## LICENSE.fake.txt
+## LICENSE.fake.txt (THIS FILE IS A JOKE DON'T TAKE IT SERIOUSLY, IT IS FOR THE MEMES)
 
 SHA-256: `f39dd44911a7d88a420d83a58704b1f0e7321ef4ad4149df61f0f53e961fe2a0`
 
