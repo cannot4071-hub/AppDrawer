@@ -1,5 +1,6 @@
 package app.mrgemstar.appdrawer;
 
+import android.media.AudioManager;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
@@ -54,9 +55,58 @@ public class DockService extends Service {
     };
     private View tapZone;              /* only exists while the button is hidden */
 
+    /* While a phone or app call rings or runs, nothing of ours is left over the screen. */
+    private boolean inCall;
+    private Object modeListener;       /* Android 12+ tells us; older versions are asked */
+    private final Runnable askCalls = new Runnable() {
+        public void run() {
+            callChanged(Calls.active(DockService.this));
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private void watchCalls() {
+        inCall = Calls.active(this);
+        if (Build.VERSION.SDK_INT < 31) {
+            ui.postDelayed(askCalls, 1000);
+            return;
+        }
+        AudioManager.OnModeChangedListener listener = new AudioManager.OnModeChangedListener() {
+            public void onModeChanged(int mode) { callChanged(mode != AudioManager.MODE_NORMAL); }
+        };
+        ((AudioManager) getSystemService(AUDIO_SERVICE))
+                .addOnModeChangedListener(getMainExecutor(), listener);
+        modeListener = listener;
+    }
+
+    private void callChanged(boolean call) {
+        if (call == inCall) return;
+        inCall = call;
+        if (handle == null) return;
+        if (call) {
+            ui.removeCallbacks(hide);
+            touching = false;
+            removePanel();
+            removeTapZone();
+            dismissNotice();
+            handle.setVisibility(View.GONE);
+        } else {
+            handle.setVisibility(View.VISIBLE);
+            arm();
+            showBootNotice();
+        }
+        memoryCounter();
+    }
+
+    private void dismissNotice() {
+        if (notice == null) return;
+        notice.dismiss();               /* not marked as read: it comes back at home */
+        notice = null;
+    }
+
     /** Optional: a tap anywhere down the right side brings the button back. */
     private void addTapZone() {
-        if (tapZone != null || !getSharedPreferences("dock", MODE_PRIVATE).getBoolean("tapzone", false))
+        if (inCall || tapZone != null || !getSharedPreferences("dock", MODE_PRIVATE).getBoolean("tapzone", false))
             return;
         tapZone = new View(this);
         tapZone.setOnClickListener(new View.OnClickListener() {
@@ -99,7 +149,7 @@ public class DockService extends Service {
 
     /** The handle is always there. */
     private void updateHandle() {
-        if (handle == null || panel != null || touching) return;
+        if (handle == null || panel != null || touching || inCall) return;
         handle.setVisibility(View.VISIBLE);
         arm();
     }
@@ -130,6 +180,7 @@ public class DockService extends Service {
         Shizuku.addBinderReceivedListenerSticky(shizukuOn);
         Shizuku.addBinderDeadListener(shizukuOff);
         Shizuku.addRequestPermissionResultListener(shizukuAllowed);
+        watchCalls();
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
@@ -156,6 +207,7 @@ public class DockService extends Service {
         if (wm == null) {
             wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             addHandle();
+            if (inCall) handle.setVisibility(View.GONE);
             on = true;
         }
         switchRenderer();
@@ -167,6 +219,7 @@ public class DockService extends Service {
         }
         else if ("app.mrgemstar.appdrawer.DOCK_AWAY".equals(action)) {
             atHome = false;
+            dismissNotice();    /* it covers the whole screen: never over another app or a call */
             if (panel == null) dropIcons();         /* doze while another app is in use */
         }
         arm();
@@ -197,7 +250,7 @@ public class DockService extends Service {
             counter = null;
         }
         boolean memory = prefs.getBoolean("mem_on", false), fps = prefs.getBoolean("fps_on", false);
-        if (memory || fps) {
+        if ((memory || fps) && !inCall) {
             if (counter == null) counter = new MemoryCounter(this, overlayType(), gpu);
             counter.update(prefs.getInt("mem_ms", 1000), atHome, memory, fps);
         } else if (counter != null) {
@@ -211,7 +264,7 @@ public class DockService extends Service {
 
     /** Once per restart: on Android 14+ always, before that only while the limit isn't allowed. */
     private void showBootNotice() {
-        if (notice != null) return;
+        if (notice != null || !atHome || inCall) return;
         if (Build.VERSION.SDK_INT < 34 && ProcessLimit.granted(this)) return;
         final SharedPreferences prefs = getSharedPreferences("dock", MODE_PRIVATE);
         final String boot = ProcessLimit.boot(this);
@@ -268,6 +321,10 @@ public class DockService extends Service {
         Shizuku.removeBinderDeadListener(shizukuOff);
         Shizuku.removeRequestPermissionResultListener(shizukuAllowed);
         ui.removeCallbacks(poll);
+        ui.removeCallbacks(askCalls);
+        if (Build.VERSION.SDK_INT >= 31 && modeListener != null)
+            ((AudioManager) getSystemService(AUDIO_SERVICE)).removeOnModeChangedListener(
+                    (AudioManager.OnModeChangedListener) modeListener);
         removePanel();
         ui.removeCallbacks(hide);
         removeTapZone();
@@ -699,7 +756,7 @@ public class DockService extends Service {
         closePanel();           /* the app on screen stays there */
         worker.execute(new Runnable() {
             public void run() {
-                int failed = 0;
+                int failed = 0, kept = 0;
                 final Set<String> onScreen = new HashSet<String>();
                 boolean hasShell = true;
                 try {
@@ -715,13 +772,17 @@ public class DockService extends Service {
                 }
                 /* never force-stop blind: if the screen's app is unknown, only kill cached */
                 if (!hasShell || !onScreen.isEmpty())
-                    for (App a : apps)
-                        if (!onScreen.contains(a.pkg) && !a.pkg.equals("moe.shizuku.privileged.api")
-                                && !stop(a.pkg)) failed++;
+                    for (App a : apps) {
+                        if (onScreen.contains(a.pkg) || a.pkg.equals("moe.shizuku.privileged.api"))
+                            continue;
+                        if (Calls.handledBy(DockService.this, a.pkg)) kept++;
+                        else if (!stop(a.pkg)) failed++;
+                    }
                 boolean cleared = killCached();
                 SystemClock.sleep(1500);   /* let the kernel reclaim before measuring */
                 long freed = Math.max(0, memory().availMem - before);
                 final String message = failed == 0 && cleared ? "Freed " + gb(freed)
+                        + (kept > 0 ? ". Calling apps left open" : "")
                         : "Android 14+ needs Shizuku or root to free RAM";
                 ui.post(new Runnable() {
                     public void run() {
@@ -757,10 +818,13 @@ public class DockService extends Service {
         int code;
         if (shizukuReady()) {
             IRemoteProcess p = IShizukuService.Stub.asInterface(Shizuku.getBinder())
-                    .newProcess(new String[] {"sh", "-c", command}, null, null);
-            read(new ParcelFileDescriptor.AutoCloseInputStream(p.getInputStream()), out);
-            code = p.waitFor();
-            p.destroy();
+                    .newProcess(new String[] {"sh", "-c", "exec 2>&1\n" + command}, null, null);
+            try {
+                read(new ParcelFileDescriptor.AutoCloseInputStream(p.getInputStream()), out);
+                code = p.waitFor();
+            } finally {
+                p.destroy();
+            }
         } else {
             java.lang.Process p = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
             read(p.getInputStream(), out);
@@ -973,7 +1037,19 @@ public class DockService extends Service {
         list.addView(item);
     }
 
+    private void appInfo(App app) {
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + app.pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
     private void forceStop(final App app) {
+        if (Calls.handledBy(this, app.pkg)) {
+            closePanel();
+            appInfo(app);
+            Toast.makeText(this, app.name + " can receive calls or messages, so the dock won\u2019t "
+                    + "close it", Toast.LENGTH_LONG).show();
+            return;
+        }
         worker.execute(new Runnable() {
             public void run() {
                 final boolean done = stop(app.pkg);
@@ -984,8 +1060,7 @@ public class DockService extends Service {
                             fill();
                         } else {   /* Android 14+ without Shizuku/root: finish it in App info */
                             closePanel();
-                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:" + app.pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            appInfo(app);
                         }
                         Toast.makeText(DockService.this, done ? "Closed " + app.name
                                 : "Tap Force stop to close " + app.name, Toast.LENGTH_SHORT).show();

@@ -713,6 +713,9 @@ public class DockSettings extends Activity {
                         : ProcessLimit.active(DockSettings.this, ProcessLimit.chosen(DockSettings.this))
                         ? "Set since the last restart"
                         : "Not set yet");
+                if (ProcessLimit.chosen(DockSettings.this) <= 1)
+                    state.append("\nAt 0 or 1, Android may close calling and chat apps, so their "
+                            + "calls or messages can be missed.");
             }
         };
         SeekBar bar = new SeekBar(this);
