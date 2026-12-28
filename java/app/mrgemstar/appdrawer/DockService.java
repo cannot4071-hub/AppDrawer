@@ -511,6 +511,7 @@ public class DockService extends Service {
         panel.body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));  /* footer stays visible */
         addShizukuHint();
         addPinned();
+        addKeyboardSwitch();
         TextView optimize = action("\u2715", 24);
         optimize.setContentDescription("Close background apps and free RAM");
         optimize.setOnClickListener(new View.OnClickListener() {
@@ -567,6 +568,46 @@ public class DockService extends Service {
             }
         });
         panel.body.addView(icon, new LinearLayout.LayoutParams(-1, dp(56)));
+    }
+
+    private static final Uri KEYBOARD = Uri.parse("content://app.mrgemstar.keys.layout");
+
+    /** Asks GemBoard ("get") or tells it ("set"). Null if it is missing or says no. */
+    private Bundle keyboard(String method, String arg) {
+        try {
+            return getContentResolver().call(KEYBOARD, method, arg, null);
+        } catch (RuntimeException missing) {
+            return null;
+        }
+    }
+
+    /** ON keeps GemBoard in QWERTY, OFF shuffles it. Shown only if GemBoard allows it. */
+    private void addKeyboardSwitch() {
+        Bundle now = keyboard("get", null);
+        if (now == null || !now.getBoolean("enabled")) return;
+        boolean on = now.getBoolean("on");
+        panel.body.addView(label("QWERTY", 11));
+        final SeekBar toggle = new SeekBar(new ContextThemeWrapper(this, android.R.style.Theme_Black));
+        toggle.setMax(1);                                /* 0 is off, 1 is on */
+        toggle.setProgress(on ? 1 : 0);
+        toggle.setPadding(dp(16), dp(8), dp(16), dp(8));
+        toggle.setContentDescription("GemBoard normal QWERTY layout");
+        final TextView state = label(on ? "ON" : "OFF", 12);
+        toggle.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                Bundle answer = keyboard("set", progress == 1 ? "on" : "off");
+                /* show what GemBoard really has, not what was asked for */
+                boolean is = answer != null && answer.getBoolean("enabled")
+                        && answer.getBoolean("on");
+                state.setText(is ? "ON" : "OFF");
+                if (is != (progress == 1)) s.setProgress(is ? 1 : 0);
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        panel.body.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        panel.body.addView(state);
     }
 
     private void fill() {
