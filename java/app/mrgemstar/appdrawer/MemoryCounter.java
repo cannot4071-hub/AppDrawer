@@ -3,6 +3,8 @@ package app.mrgemstar.appdrawer;
 import android.content.Context;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.net.Uri;
+import android.provider.Settings;
 import android.os.*;
 import android.view.*;
 import android.widget.TextView;
@@ -27,7 +29,7 @@ final class MemoryCounter {
     private final Handler worker;                       /* reading PSS takes a few ms */
     private volatile int everyMs = 1000;
     private boolean removed;
-    private volatile boolean showMemory, showFps, atHome;
+    private volatile boolean showMemory, showFps, showKeyboard, atHome;
     private int lastFrames, fps;
     private long lastAt;
 
@@ -36,10 +38,17 @@ final class MemoryCounter {
             PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             if (power.isInteractive()) {                /* nothing to show with the screen off */
                 StringBuilder out = new StringBuilder();
+                int theirs = showKeyboard ? keyboardKb() : -1;
                 if (showMemory) {
                     Debug.MemoryInfo info = new Debug.MemoryInfo();
                     Debug.getMemoryInfo(info);
-                    out.append(String.format(Locale.US, "%.1f MB", info.getTotalPss() / 1024f));
+                    float ours = info.getTotalPss() / 1024f;
+                    out.append(theirs < 0 ? String.format(Locale.US, "%.1f MB", ours)
+                            /* L: App Drawer, K: GemBoard */
+                            : String.format(Locale.US, "%.1fMB (L)   + %.1fMB (K)",
+                                    ours, theirs / 1024f));
+                } else if (theirs >= 0) {
+                    out.append(String.format(Locale.US, "%.1f MB", theirs / 1024f));
                 }
                 if (showFps) {
                     long now = SystemClock.uptimeMillis(), passed = now - lastAt;
@@ -55,13 +64,32 @@ final class MemoryCounter {
                 final String text = out.toString();
                 ui.post(new Runnable() {
                     public void run() {
-                        if (!removed) view.setText(text);
+                        if (removed) return;
+                        view.setText(text);
+                        view.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
                     }
                 });
             }
             worker.postDelayed(this, everyMs);
         }
     };
+
+    /**
+     * GemBoard's own memory in KB, or -1. It is only asked while it is the chosen keyboard,
+     * so that counting it never starts it up.
+     */
+    private int keyboardKb() {
+        String chosen = Settings.Secure.getString(context.getContentResolver(),
+                Settings.Secure.DEFAULT_INPUT_METHOD);
+        if (chosen == null || !chosen.startsWith("app.mrgemstar.keys/")) return -1;
+        try {
+            Bundle answer = context.getContentResolver().call(
+                    Uri.parse("content://app.mrgemstar.keys.layout"), "memory", null, null);
+            return answer == null ? -1 : answer.getInt("kb", -1);
+        } catch (RuntimeException missing) {
+            return -1;
+        }
+    }
 
     MemoryCounter(Context c, int windowType, boolean useGpu) {
         context = c;
@@ -90,9 +118,10 @@ final class MemoryCounter {
     }
 
     /** (Re)start with a new interval, and the look for home screen or another app. */
-    void update(int ms, boolean home, boolean memory, boolean frames) {
+    void update(int ms, boolean home, boolean memory, boolean frames, boolean keyboard) {
         showMemory = memory;
         showFps = frames;
+        showKeyboard = keyboard;
         atHome = home;
         everyMs = ms;
         background(home);

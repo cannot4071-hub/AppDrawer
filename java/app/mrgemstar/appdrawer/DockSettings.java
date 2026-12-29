@@ -80,6 +80,13 @@ public class DockSettings extends Activity {
         });
         handleSettings();
         hideSettings();
+        onOff("Hide Smart Dock in horizontal", getSharedPreferences("dock", MODE_PRIVATE)
+                .getBoolean("hide_land", false), new Switched() {
+            public void to(boolean on) {
+                getSharedPreferences("dock", MODE_PRIVATE).edit().putBoolean("hide_land", on).apply();
+                applyDock();
+            }
+        });
         edgeSettings();
         iconSettings();
         fpsSettings();

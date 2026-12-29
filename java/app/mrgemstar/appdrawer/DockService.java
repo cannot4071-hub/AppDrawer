@@ -4,6 +4,7 @@ import android.media.AudioManager;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
@@ -82,17 +83,19 @@ public class DockService extends Service {
     private void callChanged(boolean call) {
         if (call == inCall) return;
         inCall = call;
-        if (handle == null) return;
+        if (wm == null) return;
         if (call) {
             ui.removeCallbacks(hide);
             touching = false;
             removePanel();
             removeTapZone();
             dismissNotice();
-            handle.setVisibility(View.GONE);
+            if (handle != null) handle.setVisibility(View.GONE);
         } else {
-            handle.setVisibility(View.VISIBLE);
-            arm();
+            if (handle != null) {
+                handle.setVisibility(View.VISIBLE);
+                arm();
+            }
             showBootNotice();
         }
         memoryCounter();
@@ -163,17 +166,63 @@ public class DockService extends Service {
 
     /* Shizuku starting, stopping or being allowed can change which process limit is wanted. */
     private final Shizuku.OnBinderReceivedListener shizukuOn = new Shizuku.OnBinderReceivedListener() {
-        public void onBinderReceived() { ProcessLimit.apply(DockService.this, null); }
+        public void onBinderReceived() { processLimit(); }
     };
     private final Shizuku.OnBinderDeadListener shizukuOff = new Shizuku.OnBinderDeadListener() {
-        public void onBinderDead() { ProcessLimit.apply(DockService.this, null); }
+        public void onBinderDead() { processLimit(); }
     };
     private final Shizuku.OnRequestPermissionResultListener shizukuAllowed =
             new Shizuku.OnRequestPermissionResultListener() {
                 public void onRequestPermissionResult(int code, int result) {
-                    ProcessLimit.apply(DockService.this, null);
+                    processLimit();
                 }
             };
+
+    /** It can ask Shizuku, so it waits while the dock is hidden. */
+    private void processLimit() {
+        if (!hidden()) ProcessLimit.apply(this, null);
+    }
+
+    /** "Hide Smart Dock in horizontal" is on and the screen is sideways. */
+    private boolean hidden() {
+        return getSharedPreferences("dock", MODE_PRIVATE).getBoolean("hide_land", false)
+                && getResources().getConfiguration().orientation
+                        == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    /** Puts the button up, or takes every dock window down and lets the icons go. */
+    private void placeHandle() {
+        if (!hidden()) {
+            if (handle == null) {
+                addHandle();
+                if (inCall) handle.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (handle == null) return;
+        touching = false;
+        removePanel();
+        removeTapZone();
+        ui.removeCallbacks(hide);
+        ui.removeCallbacks(poll);
+        wm.removeViewImmediate(handle);
+        handle = null;
+        bar = null;
+        dropIcons();
+    }
+
+    @Override public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        if (wm == null) return;
+        removePanel();                      /* its height belongs to the old orientation */
+        placeHandle();
+        if (handle != null) {
+            styleHandle();
+            arm();
+        }
+        if (getSharedPreferences("dock", MODE_PRIVATE).getBoolean("hide_land", false))
+            processLimit();                 /* catches up on returning to upright */
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -186,7 +235,7 @@ public class DockService extends Service {
     @Override public int onStartCommand(Intent i, int flags, int id) {
         String action = i == null ? null : i.getAction();   /* sent by the launcher */
         if ("app.mrgemstar.appdrawer.DOCK".equals(action)) Welcome.firstLaunch(this);
-        ProcessLimit.apply(this, null);                     /* needs no overlay permission */
+        processLimit();                                     /* needs no overlay permission */
         if (!DockSetup.allowed(this)) {
             if ("app.mrgemstar.appdrawer.DOCK".equals(action)) remindWithoutOverlay();
             stopSelf();
@@ -206,10 +255,9 @@ public class DockService extends Service {
                 .setContentTitle("Smart Dock is running").build());
         if (wm == null) {
             wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-            addHandle();
-            if (inCall) handle.setVisibility(View.GONE);
             on = true;
         }
+        placeHandle();
         switchRenderer();
         styleHandle();                  /* again each start: the setting may have changed */
         if ("app.mrgemstar.appdrawer.DOCK".equals(action)) {
@@ -250,9 +298,10 @@ public class DockService extends Service {
             counter = null;
         }
         boolean memory = prefs.getBoolean("mem_on", false), fps = prefs.getBoolean("fps_on", false);
-        if ((memory || fps) && !inCall) {
+        boolean keyboard = prefs.getBoolean("kb_mem", false);   /* GemBoard's counter */
+        if ((memory || fps || keyboard) && !inCall) {
             if (counter == null) counter = new MemoryCounter(this, overlayType(), gpu);
-            counter.update(prefs.getInt("mem_ms", 1000), atHome, memory, fps);
+            counter.update(prefs.getInt("mem_ms", 1000), atHome, memory, fps, keyboard);
         } else if (counter != null) {
             counter.remove();
             counter = null;
@@ -453,7 +502,11 @@ public class DockService extends Service {
 
     /** Home and close: old-style buttons that light up yellow while held, or plain symbols. */
     private TextView action(String symbol, int size) {
-        if (!DockSettings.classic(this)) return label(symbol, size);
+        if (!DockSettings.classic(this)) {
+            TextView plain = label(symbol, size);
+            plain.setPadding(dp(2), 0, dp(2), 0);
+            return plain;
+        }
         Button b = new Button(new ContextThemeWrapper(this, android.R.style.Theme_Black));
         b.setText(symbol);
         b.setTextSize(size - 4);
@@ -470,8 +523,8 @@ public class DockService extends Service {
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setPadding(0, 0, 0, 0);
-        LinearLayout.LayoutParams inside = new LinearLayout.LayoutParams(-1, dp(44));
-        inside.setMargins(dp(8), dp(6), dp(8), dp(6));      /* clear of the border and corners */
+        LinearLayout.LayoutParams inside = new LinearLayout.LayoutParams(-1, dp(36));
+        inside.setMargins(dp(8), dp(2), dp(8), dp(2));      /* clear of the border and corners */
         b.setLayoutParams(inside);
         return b;
     }
@@ -584,9 +637,11 @@ public class DockService extends Service {
                         : "Switched to allocatable", Toast.LENGTH_SHORT).show();
             }
         });
+        ram.setPadding(dp(2), dp(1), dp(2), dp(1));
         panel.body.addView(ram);
         TextView total = label(gb(totalRam()), 12);
         total.setTextColor(0xff999999);
+        total.setPadding(dp(2), dp(1), dp(2), dp(3));
         panel.body.addView(total);
         ui.removeCallbacks(poll);
         poll.run();                 /* RAM figures, only while the panel is up */
@@ -594,7 +649,11 @@ public class DockService extends Service {
         fill();
         panel.body.setTranslationX(dp(PANEL_DP));
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
-        int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.75f);
+        /* a sideways screen is short, so take nearly all of it */
+        boolean sideways = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        int height = (int) (getResources().getDisplayMetrics().heightPixels
+                * (sideways ? 0.96f : 0.75f));
         wm.addView(panel, params(dp(PANEL_DP), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
     }
 
@@ -617,14 +676,14 @@ public class DockService extends Service {
         ImageView icon = new ImageView(this);
         try { icon.setImageDrawable(Icons.raw(this, pkg, 48)); }
         catch (PackageManager.NameNotFoundException gone) { return; }
-        icon.setPadding(0, dp(6), 0, dp(2));
+        icon.setPadding(0, dp(2), 0, dp(2));
         icon.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 closePanel();
                 startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             }
         });
-        panel.body.addView(icon, new LinearLayout.LayoutParams(-1, dp(56)));
+        panel.body.addView(icon, new LinearLayout.LayoutParams(-1, dp(44)));
     }
 
     private static final Uri KEYBOARD = Uri.parse("content://app.mrgemstar.keys.layout");
@@ -643,13 +702,11 @@ public class DockService extends Service {
         Bundle now = keyboard("get", null);
         if (now == null || !now.getBoolean("enabled")) return;
         boolean on = now.getBoolean("on");
-        panel.body.addView(label("QWERTY", 11));
         final SeekBar toggle = new SeekBar(new ContextThemeWrapper(this, android.R.style.Theme_Black));
         toggle.setMax(1);                                /* 0 is off, 1 is on */
         toggle.setProgress(on ? 1 : 0);
-        toggle.setPadding(dp(16), dp(8), dp(16), dp(8));
+        toggle.setPadding(dp(16), dp(4), dp(16), dp(4));
         toggle.setContentDescription("GemBoard normal QWERTY layout");
-        final TextView state = label(on ? "ON" : "OFF", 12);
         toggle.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
                 if (!fromUser) return;
@@ -657,14 +714,12 @@ public class DockService extends Service {
                 /* show what GemBoard really has, not what was asked for */
                 boolean is = answer != null && answer.getBoolean("enabled")
                         && answer.getBoolean("on");
-                state.setText(is ? "ON" : "OFF");
                 if (is != (progress == 1)) s.setProgress(is ? 1 : 0);
             }
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
         });
         panel.body.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
-        panel.body.addView(state);
     }
 
     private void fill() {
