@@ -649,11 +649,11 @@ public class DockService extends Service {
         fill();
         panel.body.setTranslationX(dp(PANEL_DP));
         handle.setAlpha(0f);       /* stays attached so the drag keeps arriving */
-        /* a sideways screen is short, so take nearly all of it */
+        /* sideways: taller share than upright, but clear of the status bar and screen edges */
         boolean sideways = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
         int height = (int) (getResources().getDisplayMetrics().heightPixels
-                * (sideways ? 0.96f : 0.75f));
+                * (sideways ? 0.80f : 0.75f));
         wm.addView(panel, params(dp(PANEL_DP), height, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH));
     }
 
