@@ -28,6 +28,26 @@ final class Icons {
         } catch (RuntimeException missing) { /* fall back below */ }
         if (d == null) d = pm.getApplicationIcon(info);
 
+        return shrink(c, d, dp);
+    }
+
+    /** One launcher entry's own icon (an app can have several), shaped like the home screen's. */
+    static Drawable activity(Context c, ResolveInfo ri, int dp) {
+        PackageManager pm = c.getPackageManager();
+        Drawable d = null;
+        try {
+            int id = ri.activityInfo.getIconResource();
+            if (id != 0) d = pm.getResourcesForApplication(ri.activityInfo.applicationInfo)
+                    .getDrawable(id, null);
+        } catch (PackageManager.NameNotFoundException gone) { /* fall back below */
+        } catch (RuntimeException missing) { /* fall back below */ }
+        if (d == null) d = ri.loadIcon(pm);
+        BitmapDrawable out = shrink(c, d, dp);
+        IconStyle.apply(c, ri.activityInfo.packageName, out.getBitmap());
+        return out;
+    }
+
+    private static BitmapDrawable shrink(Context c, Drawable d, int dp) {
         /* copy into a small bitmap so the app's full-size artwork can be collected */
         int size = Math.round(dp * c.getResources().getDisplayMetrics().density);
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);

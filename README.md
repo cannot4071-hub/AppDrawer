@@ -43,6 +43,9 @@ No Kotlin, no search bar, no A-Z index. Works on Android 5.0+ (arm64-v8a, armeab
 - After a restart (Android 14+) a message appears. It closes after 3 presses of OK, and has a
   button for Developer Options. "Debug options" > "Preview restart message" shows it any time.
   "Debug options" > "Restart message" switches it off.
+- Hidden apps: "Debug options" has a see-through button to the right of "Preview restart
+  message". It opens a black launcher of hidden apps. "+" adds one, which removes it from the
+  home screen grid. Tap to open; hold 5 seconds to put it back.
 - Every slider and switch has a light at its right: tap it to lock (red) or unlock (green).
 - Smart Dock: drag the handle at least 40% of the way out. A tap does nothing.
 - Android 5 and 6: the dock lists running apps without Shizuku or root, but can only close them

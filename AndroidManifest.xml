@@ -66,6 +66,8 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name="app.mrgemstar.appdrawer.DockSettings" android:label="Dock Settings"
             android:exported="false" android:excludeFromRecents="true" />
+        <activity android:name="app.mrgemstar.appdrawer.HiddenApps" android:exported="false"
+            android:excludeFromRecents="true" />
         <activity android:name="app.mrgemstar.appdrawer.IconStudio" android:label="Icon shapes"
             android:exported="false" />
         <activity android:name="app.mrgemstar.appdrawer.Welcome" android:exported="false"

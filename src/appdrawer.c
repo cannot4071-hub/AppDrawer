@@ -367,6 +367,36 @@ static int by_label(const void *x, const void *y) {
     return r;
 }
 
+/* "Hidden apps", kept by HiddenApps.java: one "package/activity" per line. Freed by the caller. */
+static char *read_hidden(void) {
+    if ((*E)->PushLocalFrame(E, 16)) { jex(); return NULL; }
+    char *out = NULL;
+    jclass Act = (*E)->GetObjectClass(E, g_act->clazz);
+    jobject prefs = OBJ(g_act->clazz, mid(Act, "getSharedPreferences",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences;"), STR("dock"), (jint)0);
+    if (!jex() && prefs) {
+        jclass Prefs = cls("android/content/SharedPreferences");
+        jstring s = OBJ(prefs, mid(Prefs, "getString",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"), STR("hidden_apps"), STR(""));
+        if (!jex() && s) out = dup_jstr(s);
+    }
+    (*E)->PopLocalFrame(E, NULL);
+    return out;
+}
+
+static int is_hidden(const char *list, const char *pkg, const char *cls_name) {
+    size_t p = strlen(pkg), c = strlen(cls_name);
+    while (list && *list) {
+        const char *end = strchr(list, '\n');
+        size_t len = end ? (size_t)(end - list) : strlen(list);
+        if (len == p + 1 + c && !memcmp(list, pkg, p) && list[p] == '/'
+                && !memcmp(list + p + 1, cls_name, c))
+            return 1;
+        list = end ? end + 1 : NULL;
+    }
+    return 0;
+}
+
 /* Returns NULL only if the query itself failed. */
 static App *query_apps(int *out_n) {
     *out_n = 0;
@@ -379,6 +409,7 @@ static App *query_apps(int *out_n) {
     int total = (*E)->CallIntMethod(E, list, j.listSize);
     App *a = calloc(total > 0 ? total : 1, sizeof(App));
     int n = 0;
+    char *hidden = read_hidden();
     for (int i = 0; a && i < total; i++) {
         if ((*E)->PushLocalFrame(E, 32)) { jex(); break; }
         jobject ri = OBJ(list, j.listGet, (jint)i);
@@ -387,7 +418,8 @@ static App *query_apps(int *out_n) {
             char *pkg = dup_jstr((*E)->GetObjectField(E, ai, j.packageName));
             char *name = dup_jstr((*E)->GetObjectField(E, ai, j.name));
             int self = !strcmp(pkg, SELF_PKG) && !strcmp(name, "android.app.NativeActivity");
-            if (!self) {   /* hide the drawer itself, keep the Smart Dock icon */
+            /* hide the drawer itself, keep the Smart Dock icon; leave out "Hidden apps" */
+            if (!self && !is_hidden(hidden, pkg, name)) {
                 jobject info = (*E)->GetObjectField(E, ai, j.appInfo);
                 char *src = dup_jstr(info ? (*E)->GetObjectField(E, info, j.sourceDir) : NULL);
                 const char *known = NULL;
@@ -420,6 +452,7 @@ static App *query_apps(int *out_n) {
         jex();
         (*E)->PopLocalFrame(E, NULL);
     }
+    free(hidden);
     (*E)->PopLocalFrame(E, NULL);
     if (a) qsort(a, n, sizeof(App), by_label);
     *out_n = n;

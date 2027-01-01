@@ -217,9 +217,7 @@ public class DockSettings extends Activity {
                                 .putBoolean("hide_shizuku_hint", on).apply();
                     }
                 });
-        button("Preview restart message", new View.OnClickListener() {
-            public void onClick(View v) { previewRestart(); }
-        });
+        previewRow();
         page = main;
         ScrollView scroll = new ScrollView(this);
         scroll.addView(menu);
@@ -230,6 +228,27 @@ public class DockSettings extends Activity {
                 .create();
         dialog.show();
         ((View) scroll.getParent()).setBackgroundColor(0xff000000);
+    }
+
+    /** "Preview restart message", and beside it an unmarked, see-through way to the hidden apps. */
+    private void previewRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER);
+        Button preview = new Button(this);
+        preview.setText("Preview restart message");
+        preview.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { previewRestart(); }
+        });
+        row.addView(preview, new LinearLayout.LayoutParams(0, -2, 1f));
+        View secret = new View(this);          /* no text, background or press highlight */
+        secret.setSoundEffectsEnabled(false);
+        secret.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(DockSettings.this, HiddenApps.class));
+            }
+        });
+        row.addView(secret, new LinearLayout.LayoutParams(dp(64), dp(48)));
+        page.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** The same message as after a restart, without waiting for one. */
